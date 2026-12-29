@@ -519,12 +519,9 @@ impl Desk {
             }
             if handle.is_none() {
                 let p = (origin - frame.min) / scale;
-                let Some(hit) = self.scene.hit(p.x as f64, p.y as f64) else {
+                let Some(hit) = self.scene.edit_hit(p.x as f64, p.y as f64) else {
                     return;
                 };
-                if !hit.address.route.is_empty() || self.scene.find(&hit.address).is_none() {
-                    return;
-                }
                 let Some(index) = nodes(screen)
                     .iter()
                     .position(|node| node["id"] == hit.address.id)
@@ -599,7 +596,7 @@ impl Desk {
         if !done {
             ui.data_mut(|d| d.insert_temp(id, g));
         } else if !ops.is_empty() {
-            self.edit_operations(ops);
+            self.draft_operations(ops);
         }
     }
 }
@@ -724,7 +721,59 @@ mod tests {
     }
 
     #[test]
-    fn drag_and_keys_open_drafts_without_persisting() -> Result<()> {
+    fn drag_over_compiled_contents_moves_only_the_placed_faceplate() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?.join("Canvas.deifinu");
+        let mut desk = Desk::default();
+        desk.example()?;
+        editor::create_from_document(&root, &desk.doc, None)?;
+        desk.open(&root)?;
+        desk.switch_screen(desk.doc.screen("Stress")?);
+        desk.refresh_scene()?;
+        let inner = desk.scene.hit(24., 18.).unwrap();
+        assert_eq!(inner.name, "Linked panel");
+        assert!(!inner.address.route.is_empty());
+
+        let ctx = egui::Context::default();
+        let frame = draw(&ctx, &mut desk, vec![]);
+        desk.arrange.snapping = false;
+        let start = frame.min + vec2(48., 36.);
+        let press = Event::PointerButton {
+            pos: start,
+            pressed: true,
+            button: PointerButton::Primary,
+            modifiers: Modifiers::NONE,
+        };
+        draw(&ctx, &mut desk, vec![Event::PointerMoved(start), press]);
+        draw(
+            &ctx,
+            &mut desk,
+            vec![Event::PointerMoved(start + vec2(20., 0.))],
+        );
+        assert_eq!(desk.arranged_indices(), [0]);
+
+        draw(
+            &ctx,
+            &mut desk,
+            vec![Event::PointerButton {
+                pos: start + vec2(20., 0.),
+                pressed: false,
+                button: PointerButton::Primary,
+                modifiers: Modifiers::NONE,
+            }],
+        );
+        assert!(desk.edit.is_none() && desk.dirty(), "{:?}", desk.error);
+        assert_eq!(desk.arranged_indices(), [0]);
+        desk.refresh_scene()?;
+        let items = nodes(&desk.doc.screens[desk.screen]);
+        assert_eq!(number(&items[0]["geometry"]["x"]), Some(22.));
+        assert_eq!(number(&items[1]["geometry"]["x"]), Some(68.));
+        assert_eq!(desk.scene.hit(66., 18.).unwrap().name, "Linked panel");
+        Ok(())
+    }
+
+    #[test]
+    fn drag_and_keys_apply_on_release_without_saving() -> Result<()> {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?.join("Canvas.deifinu");
         let project = project(&root)?;
@@ -753,7 +802,13 @@ mod tests {
         assert_eq!(desk.selected, Some(0));
         assert!(desk.edit.is_none());
         draw(&ctx, &mut desk, vec![pointer(end, false)]);
-        assert!(desk.edit.take().is_some());
+        assert!(desk.edit.is_none() && desk.dirty(), "{:?}", desk.error);
+        assert_eq!(desk.selected, Some(0));
+        assert!(desk.canvas_sense().senses_drag());
+        let moved = desk.project.as_ref().unwrap().revision();
+        desk.refresh_scene()?;
+        let after = Outline::new(selected(&desk.doc.screens[0], &[0])[0], &desk.scene);
+        assert_ne!(after.origin, outline.origin);
         draw(&ctx, &mut desk, vec![]);
         let key = |pressed| Event::Key {
             key: Key::ArrowRight,
@@ -763,10 +818,14 @@ mod tests {
             modifiers: Modifiers::SHIFT,
         };
         draw(&ctx, &mut desk, vec![key(true)]);
-        assert!(desk.edit.is_none());
+        assert_eq!(desk.project.as_ref().unwrap().revision(), moved);
         draw(&ctx, &mut desk, vec![key(false)]);
-        assert!(desk.edit.is_some());
-        assert!(!desk.canvas_sense().senses_drag());
+        assert!(desk.edit.is_none() && desk.canvas_sense().senses_drag());
+        desk.refresh_scene()?;
+        let resized = Outline::new(selected(&desk.doc.screens[0], &[0])[0], &desk.scene);
+        assert_eq!(resized.size.x, after.size.x + 1.);
+        let record: Value = serde_json::from_slice(desk.draft.recovery.as_deref().unwrap())?;
+        assert_eq!(array(&record["requests"]).len(), 2);
         let project = Project::open(&root)?;
         assert_eq!(before, project.fingerprint(&project.screens()[0])?);
         Ok(())

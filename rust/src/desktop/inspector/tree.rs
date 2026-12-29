@@ -25,12 +25,14 @@ fn matches(query: &str, name: &str, kind: &str) -> bool {
 }
 
 fn rows<'a>(
-    scene: &'a Scene,
+    desk: &'a Desk,
     screen: &'a Value,
     query: &str,
     state: &mut TreeState,
     reveal: Option<&Address>,
 ) -> Vec<Row<'a>> {
+    let scene = &desk.scene;
+    let editing = desk.editing();
     let mut positions = HashMap::with_capacity(scene.items.len());
     for (index, hit) in scene.items.iter().enumerate() {
         positions
@@ -44,6 +46,11 @@ fn rows<'a>(
     // The render traversal emits parents first. A malformed parent reference
     // must not introduce a cycle or attach a duplicate to the wrong instance.
     for (i, hit) in scene.items.iter().enumerate() {
+        // Edit shows what belongs to this screen, even during a search or
+        // after inspecting an expanded faceplate or window in Simulate.
+        if editing && !hit.address.route.is_empty() {
+            continue;
+        }
         if let Some(parent) = hit
             .parent
             .as_ref()
@@ -145,13 +152,7 @@ pub(super) fn show(
         .data_mut(|d| d.remove_temp::<TreeState>(id))
         .unwrap_or_default();
     let reveal = state.last.as_ref() != Some(&active);
-    let entries = rows(
-        &desk.scene,
-        screen,
-        query,
-        &mut state,
-        reveal.then_some(&active),
-    );
+    let entries = rows(desk, screen, query, &mut state, reveal.then_some(&active));
     let mut scroll = egui::ScrollArea::vertical().id_salt(id);
     let mut next = None;
     let mut visibility = None;
@@ -243,6 +244,36 @@ pub(super) fn show(
 mod tests {
     use super::*;
     #[test]
+    fn editing_lists_placements_without_their_compiled_children() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().canonicalize()?.join("Panel.deifinu");
+        let mut desk = Desk::default();
+        desk.script_demo()?;
+        deifinu::editor::create_from_document(&root, &desk.doc, None)?;
+        desk.open(&root)?;
+        desk.set_simulation(true);
+        desk.refresh_scene()?;
+        let mut state = TreeState::default();
+        let inner = desk.scene.hit(110., 20.).unwrap().address.clone();
+        let inspect = rows(&desk, &desk.doc.screens[0], "", &mut state, Some(&inner));
+        assert!(inspect.iter().any(|row| *row.address == inner));
+        desk.select_address(inner);
+        desk.set_simulation(false);
+        desk.refresh_scene()?;
+        let screen = &desk.doc.screens[0];
+        let edit = rows(&desk, screen, "", &mut state, None);
+        assert!(edit.iter().all(|row| row.address.route.is_empty()));
+        assert!(
+            edit.iter()
+                .any(|row| row.name == "Left toggle" && row.expanded.is_none())
+        );
+        let search = rows(&desk, screen, "hmibutton", &mut state, None);
+        assert!(search.iter().all(|row| row.address.route.is_empty()));
+        assert!(desk.inspected.is_none());
+        Ok(())
+    }
+
+    #[test]
     fn search_and_canvas_selection_reveal_only_the_matching_ancestry() -> Result<()> {
         let mut desk = Desk::default();
         desk.script_demo()?;
@@ -251,9 +282,9 @@ mod tests {
         let screen = &desk.doc.screens[0];
         let left = &desk.scene.hit(110., 20.).unwrap().address;
         let right = &desk.scene.hit(330., 20.).unwrap().address;
-        let closed = rows(&desk.scene, screen, "", &mut state, None);
+        let closed = rows(&desk, screen, "", &mut state, None);
         assert!(closed.iter().all(|row| row.address.route.is_empty()));
-        let search = rows(&desk.scene, screen, "hmibutton", &mut state, None);
+        let search = rows(&desk, screen, "hmibutton", &mut state, None);
         assert!(
             search
                 .iter()
@@ -266,7 +297,7 @@ mod tests {
         );
         assert!(search.iter().any(|row| *row.address == *right));
         assert!(state.expanded.is_empty());
-        let shown = rows(&desk.scene, screen, "", &mut state, Some(left));
+        let shown = rows(&desk, screen, "", &mut state, Some(left));
         assert!(shown.iter().any(|row| *row.address == *left));
         assert!(shown.iter().all(|row| *row.address != *right));
         Ok(())

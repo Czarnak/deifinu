@@ -310,7 +310,7 @@ impl Desk {
             self.fire_at(&address, &event, args);
         }
         if !actions.operations.is_empty() {
-            self.edit_operations(actions.operations);
+            self.draft_operations(actions.operations);
         } else if let Some(op) = actions.edit {
             self.edit_screen(op);
         }

@@ -208,7 +208,7 @@ impl Label {
             if ui
                 .add_enabled(
                     patches.is_some_and(|v| v != json!({})),
-                    egui::Button::new("Review changes…"),
+                    egui::Button::new("Apply to draft"),
                 )
                 .clicked()
             {

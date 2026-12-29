@@ -83,6 +83,10 @@ impl Desk {
         self.stop_scripts();
         if simulate {
             self.draft.link = Default::default();
+        } else if self.inspected.as_ref().is_some_and(|a| !a.route.is_empty()) {
+            // Nested simulation selections have no editable row on this screen.
+            self.inspected = None;
+            self.selected = None;
         }
         self.draft.simulate = simulate;
         self.arrange.clear_selection();

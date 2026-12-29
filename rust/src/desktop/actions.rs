@@ -65,6 +65,20 @@ pub struct Edit {
     table: Option<form::TagTable>,
 }
 
+// Single-object forms can validate and stage in one click. Keep explicit
+// preview for scripts, wiring, destructive edits and advanced batches.
+fn routine_form(request: &Value) -> bool {
+    let [op] = array(&request["operations"]) else {
+        return false;
+    };
+    match text(&op["op"]) {
+        "moveItem" | "moveItemBy" | "resizeItem" | "setText" | "setItemTexts" | "setItemFonts"
+        | "addItem" | "copyItem" | "renameItem" | "groupItems" => true,
+        "setTypedProperty" => op["path"][0] != "ContainedType",
+        _ => false,
+    }
+}
+
 impl Desk {
     pub fn file_actions(&mut self, ui: &mut egui::Ui) {
         if primary(ui, "Open folder") {
@@ -431,6 +445,49 @@ impl Desk {
             self.new_screen();
         }
     }
+
+    // These controls already supplied all fields. Reuse the form's validation
+    // and leave it open to show any diagnostic instead of losing the input.
+    pub(super) fn draft_operations(&mut self, ops: Vec<Value>) {
+        if self.edit.is_some() || self.doc.screens.get(self.screen).is_none() {
+            return;
+        }
+        let points = self.arrange.points && ops.iter().any(|op| op["op"] == "setItemPoints");
+        self.edit_operations(ops);
+        if let Some(mut edit) = self.edit.take() {
+            if edit.script.is_some() || edit.table.is_some() || !self.apply_edit(&mut edit) {
+                self.edit = Some(edit);
+            } else if points {
+                self.arrange.points = true;
+            }
+        }
+    }
+
+    fn apply_edit(&mut self, edit: &mut Edit) -> bool {
+        let result = self.checked_request(edit).and_then(|request| {
+            let plan = if let Some(plan) = edit.preview.take() {
+                plan
+            } else {
+                let plan =
+                    batch::apply(self.project.as_ref().context("Open a project")?, &request)?;
+                if !plan.diagnostics.is_empty() || plan.changes.is_empty() {
+                    edit.preview = Some(plan);
+                    return Ok(false);
+                }
+                plan
+            };
+            self.apply_checked(request, plan)?;
+            Ok(true)
+        });
+        match result {
+            Ok(applied) => applied,
+            Err(error) => {
+                self.error = Some(format!("{error:#}"));
+                false
+            }
+        }
+    }
+
     fn start_edit(&mut self, value: Value) {
         if !self.editing() || self.edit.is_some() || self.workspace_modal() {
             return;
@@ -518,6 +575,7 @@ impl Desk {
         egui::Modal::new(edit.id).show(ctx, |ui| {
             ui.set_width(580.);
             ui.heading("Project editor");
+            let mut routine = false;
             egui::ScrollArea::vertical()
                 .id_salt("edit details")
                 .max_height((ctx.content_rect().height() - 155.).max(200.))
@@ -538,6 +596,8 @@ impl Desk {
                         edit.preview = None;
                     }
                     if let Ok(request) = serde_json::from_str::<Value>(&edit.input) {
+                        routine =
+                            edit.script.is_none() && edit.table.is_none() && routine_form(&request);
                         workspace::describe_batch(ui, &request);
                     }
                     ui.collapsing("Advanced batch (JSON)", |ui| {
@@ -554,6 +614,7 @@ impl Desk {
                                     .changed()
                                 {
                                     edit.preview = None;
+                                    routine = false;
                                 }
                             });
                     });
@@ -616,19 +677,15 @@ impl Desk {
                         Err(e) => self.error = Some(format!("{e:#}")),
                     }
                 }
-                if edit
+                let checked = edit
                     .preview
                     .as_ref()
-                    .is_some_and(|p| p.success() && !p.changes.is_empty())
-                    && ready
-                {
+                    .is_some_and(|p| p.success() && !p.changes.is_empty());
+                if ready && (checked || routine && edit.preview.is_none()) {
                     if primary(ui, "Apply to draft") {
-                        let result = self.checked_request(&edit).and_then(|request| {
-                            self.apply_checked(request, edit.preview.take().unwrap())
-                        });
-                        saved = result.is_ok();
-                        self.report(result);
-                    } else if edit.script.is_none()
+                        saved = self.apply_edit(&mut edit);
+                    } else if checked
+                        && edit.script.is_none()
                         && self.script_drafts.is_empty()
                         && !self.dirty()
                         && ui.button("Save changes").clicked()

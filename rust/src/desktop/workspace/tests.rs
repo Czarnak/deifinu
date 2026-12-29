@@ -506,3 +506,39 @@ fn display_name_is_recoverable_without_renaming_sources_or_folders() -> Result<(
     assert_eq!(Project::open(&root)?.manifest(), &original);
     Ok(())
 }
+
+#[test]
+fn routine_fields_apply_in_one_click_and_reject_invalid_edits() -> Result<()> {
+    let (_dir, root, mut desk) = blank()?;
+    create(&mut desk)?;
+    add(&mut desk, "Box")?;
+    let ctx = egui::Context::default();
+    theme(&ctx);
+    desk.edit_screen(json!({"op":"moveItemBy","item":"Box","dx":32,"dy":14}));
+    press(&ctx, &mut desk, "Apply to draft");
+    assert!(desk.edit.is_none());
+    assert_eq!(nodes(&desk.doc.screens[0])[0]["properties"]["Left"], 32);
+    let revision = desk.project.as_ref().unwrap().revision();
+    let recovery = desk.draft.recovery.clone();
+    desk.edit_screen(json!({"op":"moveItem","item":"Missing","left":4,"top":8}));
+    press(&ctx, &mut desk, "Apply to draft");
+    assert!(
+        !desk
+            .edit
+            .as_ref()
+            .unwrap()
+            .preview
+            .as_ref()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(desk.draft.recovery, recovery);
+    assert_eq!(desk.project.as_ref().unwrap().revision(), revision);
+    press(&ctx, &mut desk, "Cancel");
+    desk.history_step(false)?;
+    assert_ne!(desk.project.as_ref().unwrap().revision(), revision);
+    desk.history_step(true)?;
+    assert_eq!(desk.project.as_ref().unwrap().revision(), revision);
+    assert!(Project::open(&root)?.screens().is_empty());
+    Ok(())
+}

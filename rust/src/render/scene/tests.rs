@@ -38,6 +38,10 @@ fn demo_places_each_handler_in_its_owning_screen_or_faceplate() {
     assert_eq!(scene.screens.get(&vec![]), Some(&0));
     let host = scene.hit(110., 406.).unwrap();
     assert_eq!(host.address.id, "switch-display");
+    assert_eq!(
+        scene.edit_hit(110., 406.).unwrap().address.id,
+        "controls-window"
+    );
     assert_eq!(host.address.route[0].item_id, "controls-window");
     assert_eq!(host.local(110., 406.), (86., 40.));
     let root = scene.find(host.parent.as_ref().unwrap()).unwrap();
@@ -48,6 +52,7 @@ fn demo_places_each_handler_in_its_owning_screen_or_faceplate() {
         assert_eq!(button.kind, "HmiButton");
         assert_eq!(button.address.id, "1");
         assert_eq!(button.address.route[0].item_id, id);
+        assert_eq!(scene.edit_hit(x, 20.).unwrap().address.id, id);
         assert!(button.operable);
         assert_eq!(button.local(x, 20.), (86., 16.));
         assert_eq!(
@@ -257,6 +262,7 @@ fn compiled_children_use_verified_links_scoped_local_tags_and_named_interface_va
     let scene = sim.scene(&doc.screens[0], &overlay).unwrap();
     let label = scene.hit(30., 10.).unwrap();
     assert_eq!(label.address, address);
+    assert_eq!(scene.edit_hit(30., 10.).unwrap().address.id, "panel");
     assert_eq!(label.properties["Text"], "updated");
     assert_eq!(label.bounds, [27., 0., 30., 20.]);
     let values = plate_values(&doc, &doc.screens[0], &route, &doc.start, &overlay).unwrap();

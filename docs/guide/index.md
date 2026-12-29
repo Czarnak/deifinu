@@ -161,7 +161,14 @@ To edit a V21.1 bundle with retained sources, choose **Project → Create editab
 and give it a new folder name ending in `.deifinu`. You can also create an empty project
 or start from VCI. In **Edit**, choose **New screen…** if needed, then select
 **Check changes → Apply to draft**. Search **Toolbox** and click the canvas to
-place an object. Apply each change to see the updated preview.
+place an object. Placement, moving, resizing and arranging update the draft
+immediately. Release the pointer or arrow keys to finish one undo step.
+Use **Apply to draft** once for ordinary object fields. The editor still checks
+each edit, and **Save project…** reviews the changes together.
+
+In **Edit**, each faceplate and screen window appears once in **Objects**.
+Drag anywhere inside it to move the placement. To examine its internal
+controls, switch to **Simulate → Inspect**.
 
 Shift-click objects on the canvas or in **Objects** to select several. **Arrange**
 aligns them to the first object or groups adjacent objects. Use **Layers** to

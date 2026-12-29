@@ -127,12 +127,8 @@ fn shared_edits_are_one_checked_batch_and_selection_changes_drop_unsubmitted_fie
     let ops = f.operations(&items).unwrap();
     assert_eq!(ops.len(), 2);
     desk.arrange.panel = Some(panel);
-    desk.edit_operations(ops);
-    let edit = desk.edit.take().unwrap();
-    let plan = desk.check_edit(&edit)?;
-    assert!(plan.success(), "{:?}", plan.diagnostics);
-    let request = serde_json::from_str(&edit.input)?;
-    desk.apply_checked(request, plan)?;
+    desk.draft_operations(ops);
+    assert!(desk.edit.is_none() && desk.dirty(), "{:?}", desk.error);
     assert!(desk.arrange.panel.is_none());
     assert_eq!(desk.arranged_indices(), [0, 1]);
     for item in nodes(&desk.doc.screens[0]) {

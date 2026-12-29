@@ -93,7 +93,7 @@ fn frame(ctx: &egui::Context, desk: &mut Desk, events: Vec<Event>) -> (Rect, boo
 }
 
 #[test]
-fn armed_canvas_consumes_click_and_keys_and_opens_only_a_draft() -> Result<()> {
+fn toolbox_applies_keyboard_and_click_placements_only_to_the_draft() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?.join("Place.deifinu");
     let original = start(&root)?.revision();
@@ -113,13 +113,18 @@ fn armed_canvas_consumes_click_and_keys_and_opens_only_a_draft() -> Result<()> {
         repeat: false,
         modifiers: Modifiers::NONE,
     };
+    desk.toolbox.layer = "Layer_0".into();
+    desk.toolbox.query = "circle".into();
     desk.toolbox.armed = Some(tool.clone());
     assert!(frame(&ctx, &mut desk, vec![key(Key::Escape)]).1);
     assert!(desk.toolbox.armed.is_none());
     assert!(desk.edit.is_none());
     desk.toolbox.armed = Some(tool.clone());
     frame(&ctx, &mut desk, vec![key(Key::Enter)]);
-    assert!(desk.edit.take().is_some());
+    assert!(desk.edit.is_none() && desk.dirty(), "{:?}", desk.error);
+    assert_eq!(desk.selected, Some(0));
+    assert_eq!(desk.toolbox.layer, "Layer_0");
+    assert_eq!(desk.toolbox.query, "circle");
     desk.toolbox.armed = Some(tool);
     let pos = canvas.min + vec2(60., 80.);
     let pointer = |pressed| Event::PointerButton {
@@ -137,7 +142,12 @@ fn armed_canvas_consumes_click_and_keys_and_opens_only_a_draft() -> Result<()> {
         .1
     );
     assert!(frame(&ctx, &mut desk, vec![pointer(false)]).1);
-    assert!(desk.edit.is_some());
+    assert!(desk.edit.is_none());
+    assert_eq!(desk.selected, Some(1));
+    let placed = nodes(&desk.doc.screens[0]);
+    assert_eq!(placed.len(), 2);
+    assert_eq!(placed[1]["properties"]["CenterX"], 30);
+    assert_eq!(placed[1]["properties"]["CenterY"], 40);
     assert!(desk.toolbox.armed.is_none());
     assert_eq!(Project::open(&root)?.revision(), original);
     Ok(())
