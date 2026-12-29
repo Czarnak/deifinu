@@ -1,5 +1,4 @@
-//! SVG geometry in the item's local frame. Both CLI snapshots and the
-//! desktop renderer draw the same, already-resolved scene.
+//! SVG geometry in the item's local frame, using the resolved scene.
 mod ends;
 #[cfg(test)]
 mod tests;

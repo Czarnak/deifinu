@@ -1,10 +1,9 @@
-//! Versioned, folder-backed editor projects shared by the desktop and CLI.
+//! Versioned, folder-backed editor projects for the Rust library and CLI.
 //! The baseline is read-only. Only the declared source files and screen views
 //! can be edited. A project never authorizes a TIA import or script execution.
 mod bundle;
 mod embed;
 mod export;
-#[cfg(feature = "desktop")]
 mod handoff;
 mod history;
 mod inventory;
@@ -28,7 +27,6 @@ use std::sync::Arc;
 use bundle::{Bundle, State};
 pub use bundle::{Screen, create, create_from_document};
 pub use embed::EmbedPlan;
-#[cfg(feature = "desktop")]
 pub use handoff::Handoff;
 pub use history::undo;
 pub use links::validate_links;

@@ -1,5 +1,4 @@
-//! One rasterizer for desktop previews and CLI captures. All geometry is in
-//! engineering pixels. The desktop scales only the finished frame.
+//! Headless screen rasterization. All geometry is in engineering pixels.
 pub mod controls;
 mod dynamics;
 mod flash;

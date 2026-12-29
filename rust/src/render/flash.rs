@@ -44,7 +44,7 @@ impl Frame {
     }
 
     /// Track only evaluated, supported patterns. A static converter row
-    /// preceding a flashing row must not wake the desktop on every tick.
+    /// preceding a flashing row must not trigger redraws on every tick.
     pub fn select<'a>(
         &mut self,
         rate: &Value,

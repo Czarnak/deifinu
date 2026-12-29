@@ -18,7 +18,7 @@ struct Package {
     backup: BTreeMap<String, Vec<u8>>,
 }
 
-/// Keep the exact bytes and decisions in the desktop process. Neither a plan
+/// Keep the exact bytes and decisions in the reviewing process. Neither a plan
 /// on disk nor a received CLI command is a grant to publish a handoff.
 pub struct Handoff {
     project: PathBuf,
@@ -294,7 +294,7 @@ impl Handoff {
         Ok(())
     }
 
-    /// The desktop collects a new explicit decision for every replacement
+    /// The caller must collect a new explicit decision for every replacement
     /// and merge in this review. A failed publication never updates the inputs.
     pub fn publish(
         &mut self,

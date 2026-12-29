@@ -4,31 +4,6 @@ _Pronounced "day-ih-FEE-noo". It is "Unified" spelled backwards._
 
 **Inspect, simulate and edit WinCC Unified screens offline.** Open a portable bundle on the Windows desktop or in Deifinu Web. Try tag changes, inspect bindings and test supported scripts without installing Siemens software.
 
-## Native Rust preview
-
-This branch includes a native Rust desktop UI and CLI for offline viewing, tag simulation,
-VCI export and project editing. Both use a native Rust editor. With stable Rust and
-a C toolchain installed, run this command from the repository root to open the built-in example.
-
-```sh
-cargo run --locked --release --bin deifinu
-```
-
-Choose **Script example → Run…** to review the code. **Allow scripts** starts an
-offline simulation for this run. Only run code you trust. Try **Switch display**
-to change the adjacent screen window or the two **Toggle bit** buttons to
-compare faceplate instances in **Trace**. **Inspect** stops the simulation.
-
-Choose **Project → Create editable copy…** to try the native editor. Place objects
-from **Toolbox**, check each edit and apply it to a draft. **Simulate** previews
-the draft. **Save project…** reviews all applied edits together.
-The [Rust guide](rust/README.md) covers project references, recovery, offline
-packages, CLI commands and simulation limits. Compare saved screens with a
-fresh VCI export or pair that export with a matching offline Saved folder
-for graphics, lists and faceplates. The Windows preview also includes a read-only Portal capture
-path that needs live validation. The preview cannot import into TIA Portal.
-The rest of this page describes the existing Windows release and Deifinu Web.
-
 ## Try the example
 
 1. On Windows 10 or 11 x64, use the per-user Setup or extract the entire portable ZIP to a writable folder and run `Deifinu.exe`. The desktop viewer needs Microsoft Edge WebView2 Evergreen. [Installation and offline prerequisites](docs/guide/installation.md)
@@ -118,7 +93,9 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 
 ## How it works
 
-The [bundle format](schema/README.md) stores screen data and resources as files in a folder or archive. Both apps use a TypeScript and React renderer, tag simulator and editor. The desktop embeds that viewer in a WPF app with WebView2. The desktop and CLI ship with .NET 10. Only the worker loads TIA Portal Openness.
+The [bundle format](schema/README.md) stores screen data and resources as files in a folder or archive. Both apps use a TypeScript and React renderer, tag simulator and editor. The desktop embeds that viewer in a WPF app with WebView2. The desktop and its bundled CLI ship with .NET 10. Only the worker loads TIA Portal Openness.
+
+The [Rust library and CLI preview](rust/README.md) builds separately. It can create bundles, edit retained sources and render screens to PNG without opening a window. The commands above use the CLI included with the Windows app.
 
 For implementation details, see the [architecture guide](docs/architecture.md). The [synthetic example](examples/render-demo.deifinu/) is also available as a folder for local development.
 

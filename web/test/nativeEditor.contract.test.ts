@@ -4,7 +4,6 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { parse } from "yaml";
-import { rules } from "../src/language/rules";
 import { compareNativeScenes } from "./nativeScene";
 import { catalogueTarget, itemCatalogue } from "../src/editor/catalogue";
 import { editScreen, type ScreenEditOperation } from "../src/editor/screenEdits";
@@ -13,11 +12,6 @@ it("keeps the native item catalogue in sync with the browser editor", () => {
   const snapshot = new URL("../../rust/src/edits/catalogue.json", import.meta.url);
   const expected = Object.entries(itemCatalogue).map(([type, item]) => ({ type, target: catalogueTarget, ...item }));
   expect(JSON.parse(readFileSync(snapshot, "utf8"))).toStrictEqual(expected);
-});
-
-it("keeps the native check profiles, severities and offline help in sync", () => {
-  const snapshot = new URL("../../rust/src/desktop/script_edit/rules.json", import.meta.url);
-  expect(JSON.parse(readFileSync(snapshot, "utf8"))).toStrictEqual(rules);
 });
 
 const executable = process.env.DEIFINU_RUST_CLI;

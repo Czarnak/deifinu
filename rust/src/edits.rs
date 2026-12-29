@@ -27,7 +27,6 @@ pub fn catalogue(kind: &str) -> Option<&'static Value> {
     item_catalogue().iter().find(|row| row["type"] == kind)
 }
 
-#[cfg(feature = "desktop")]
 pub(crate) fn handoff_yaml(document: &Value) -> String {
     yaml::dump(document)
 }
@@ -109,7 +108,7 @@ fn syntax(source: &str, language: tree_sitter::Language) -> Result<tree_sitter::
 }
 
 /// Preserve the public string interface for clients built against the first
-/// native preview. The desktop and CLI call the Rust functions directly.
+/// native preview. The CLI calls the Rust functions directly.
 pub fn invoke(method: &str, input: &str) -> Result<Value> {
     match method {
         "describeItemTypeJson" => Ok(catalogue(input).cloned().unwrap_or_default()),

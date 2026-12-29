@@ -1,4 +1,4 @@
-//! Reviewed operations for the desktop. Reading a capture never creates a
+//! Reviewed registry operations. Reading a capture never creates a
 //! registry. A write revalidates the entire catalog under its publication lock.
 use super::{Entry, Registry, canonical, directory, package, storage};
 use anyhow::{Context, Result, ensure};

@@ -591,8 +591,8 @@ impl<'a> Builder<'a> {
             .as_object()?
             .keys()
             .find_map(|k| k.strip_prefix("ProcessValue AS "));
-        // This only chooses the visual input layout. The desktop validates
-        // write permissions and resolves its target independently.
+        // This only chooses the visual input layout. Interactive callers
+        // must validate write permissions and resolve targets independently.
         let mode = crate::render::typed(p, "IOFieldType");
         *input &= mode.is_null()
             || matches!(

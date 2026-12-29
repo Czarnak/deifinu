@@ -195,7 +195,7 @@ pub fn array(value: &Value) -> &[Value] {
     value.as_array().map(Vec::as_slice).unwrap_or_default()
 }
 
-// A WebView or QuickJS Number cannot represent every 64-bit HMI integer.
+// A JavaScript Number cannot represent every 64-bit HMI integer.
 // Keep those values as decimal strings across initialization and snapshots.
 fn portable_integer(n: i128) -> Value {
     if (-9_007_199_254_740_991..=9_007_199_254_740_991).contains(&n) {

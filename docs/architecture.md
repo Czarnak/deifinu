@@ -7,251 +7,6 @@ See the [known limitations](known-limitations.md) for the scope of simulation an
 
 All names in examples (`Demo.Motor1.Running`, `Motor`, `V1.0.2`) are synthetic.
 
-## Native Rust migration
-
-Native rendering records the subtree range of each placement in paint order.
-A translucent container composites its complete subtree before applying opacity.
-The script host checks popup targets against mounted window paths on the same
-device, resolves relative names within the active branch and pauses covered
-workers by default. An ordered navigation batch is checked on a provisional
-stack before the desktop runs lifecycle handlers. Sibling selection requires
-a shared opening invocation and parent. Closing a sibling retires its session
-and callbacks. Script language changes require one matching bundle culture.
-
-The desktop and CLI share a bounded diagnostic [scene model](../rust/src/render/model.rs).
-The [web comparison](../web/test/nativeScene.ts) exercises the built-in screens
-and scenarios, including placement order, visibility, group-relative geometry,
-operability, selected bindings and localized resources. It does not evaluate
-font rasterization or start project scripts. Local settings can hold the theme
-and an explicitly saved script advice profile. The [rule catalogue](../rust/src/desktop/script_edit/rules.json)
-is checked against the web reference. Filtering never suppresses syntax
-errors or mandatory project validation. The editor follows supported
-same-device imports to identify unapplied dependencies. Only applied module
-sources contribute to completion and signature lookup. A definition preview can
-also show a kept draft after checking the exact module path and both retained
-file versions. The preview cannot apply or run that code. Conditional property
-diagnostics inspect possible return branches without evaluating the condition.
-Support diagnostics contain only the version and local
-platform, editor and optional worker checks.
-
-The [reference overlay](../rust/src/desktop/reference.rs) uses a separate
-texture clipped to the inspected screen. It is never a scene item, script
-target or export input. Scroll position accounts for the centered canvas
-when zooming past the viewport size. [Raster comparisons](../rust/tests/browser_snapshots.rs)
-sample flat neighborhoods in four existing Playwright snapshots to check
-native fills independently of glyph shapes and edge antialiasing. A fifth
-snapshot compares stroke coverage on straight shafts and arrowheads.
-
-The [editable archive reader](../rust/src/editor/bundle/archive.rs) stages
-a validated snapshot under the destination parent. It checks retained
-sources and metadata, reopens the staged project and publishes into a new
-folder. It preserves the original editing baseline. Changing the type of a
-single editable faceplate uses the existing typed property operation and a
-captured definition. The user reviews compatibility of existing assignments.
-
-The [structured assignment check](../rust/src/editor/structures.rs) compares
-a pinned declaration with a unique, same-device internal structure. It rejects
-incomplete or unsupported members. The operation changes a retained source
-assignment and confers no runtime write capabilities.
-
-The native simulator and CLI select tag declarations by the screen device.
-The bounded tag inventory indexes dotted structure members and bracketed array
-indices. Duplicate paths are unavailable. The desktop stores explicit inputs
-separately from transient script output for each device. Operator edits use
-the declared type. Worker reports and bound I/O retain independent checks.
-
-A [record view](../rust/src/desktop/scripts/scope/records.rs) can combine
-available scalar leaves into a detached script value. The index allows 12
-levels, 256 nodes per record and 1 MiB of relationships. Changes notify the
-captured ancestor chain. Protected, partial and ambiguous structures provide
-no record access. No record can grant a new write. The host also checks the
-per-item capabilities of named groups. A geometry-free group has no focus
-target. Its property changes affect only the addressed placement.
-
-The [Rust workspace](../rust/README.md) adds two entry points to the same library.
-`rust/src/desktop` owns the native egui interface and `rust/src/cli` owns command parsing
-and automation output. Both use the following modules.
-
-- `vci`, `projection` and `registry` turn retained SIMATIC SD sources and selected
-  faceplate definitions into portable bundles. The native [RDF reader](../rust/src/rdf/compiled.rs)
-  pairs a single-device folder export with an explicitly confirmed compile.
-  It fingerprints the inputs and rechecks them before publication. List aliases
-  respect excluded graphics. Nested faceplates use exact versioned names and
-  registry pins. Decoded packages pass through the same review and registry
-  lock as directory captures. A review binds the inputs, selection, destination
-  and registry revision. For a live capture, the [native matcher](../rust/src/rdf/live.rs)
-  checks the attached project and HMI software against one Saved device.
-- `bundle` validates the portable files against the repository schemas. `render` evaluates
-  supported bindings and draws both the desktop preview and CLI PNGs.
-- `editor` and `batch` manage source versions, diagnostics, baseline comparisons, recoverable
-  saves and undo. Both entry points call the same Rust `edits` module in memory.
-- `edits` validates operations before publishing a batch. It reads ordered mappings
-  with the bounded SIMATIC SD parser, patches source ranges from Tree-sitter and
-  reparses the result to check values and order. The JavaScript grammar supports
-  reference checks, script refactoring and import comparisons without running project
-  code. The [editor contract tests](../web/test/nativeEditor.contract.test.ts) compare
-  the item catalogue and representative edit results with the browser editor.
-- `worker` verifies the original worker file set against the embedded lock and communicates
-  over its existing NDJSON protocol. Native live operations on Windows x64 are
-  read-only. Direct import approval remains in the existing Windows desktop.
-
-A native [capture](../rust/src/worker/capture.rs) checks the selected process,
-project, device and software on a fresh attachment. It uses one worker for
-attach, whole-device export and confirmed detach. A cancelled request sends
-the protocol cancellation message and cannot install a late capture. The
-desktop checks every temporary file against the worker manifest and builds
-the VCI snapshot from those same bytes. It checks screen names, groups and
-source paths against the inventory and drops the worker before cleanup.
-
-By default the native reader fingerprints the engineering file, candidate
-catalogs and manifests, and selected Saved inputs before exporting. A unique
-software name in the worker inventory and compile manifests, an exact project
-name and an overlapping screen name are required. The panel VCI path can
-contain just the station name. Software identity comes from the worker.
-A missing or ambiguous match leaves a VCI-only capture with a diagnostic.
-A matched compile has verified identity and unverified freshness. Changes
-detected after export, during bundle construction or at publication stop the
-operation. The reader never scans the engineering project as a VCI workspace.
-
-An [offline comparison](../rust/src/editor/readiness.rs) checks the saved
-project under its review lock, then compares each screen and four companions
-with the recorded baseline and the chosen VCI snapshot. It preserves absent
-files as a distinct state. This advisory report has no approval token, import
-payload or write path. Both workflows still need live TIA Portal validation.
-
-A separate [manual handoff](../rust/src/editor/handoff.rs) uses a fresh
-folder export and a saved editor project. It checks package identity, captured
-baselines and tag merge eligibility. Explicit per-item decisions and a
-freshness acknowledgement are local to the desktop review. Publication
-rechecks both input revisions and moves a complete staged folder to a new
-destination. The retained review checks the plan and all package bytes again
-before comparing a separate readback export. Neither the CLI nor the worker
-consumes the native plan as approval.
-
-The native [project workspace](../rust/src/desktop/workspace.rs) stages checked
-batches against a versioned snapshot. The editor combines changes by path and
-drops writes that return a file to its saved content. The preview, project checks,
-baseline comparison and script catalog all use this staged view. A reviewed save
-verifies the recovery copy and original file versions under the journal lock.
-It publishes one transaction with one saved undo step. ZIP export checks the
-displayed bytes and includes the declared bundle graph, metadata and originals.
-
-The desktop stores applied requests and the base and target revisions in
-`.editor/native-draft.json`. It compares the previous copy before replacing or
-removing it. Recovery requires user review, revalidates the operations through
-the batch editor and checks the resulting revision before installing the preview.
-Undo data, script permissions and runtime overlays stay out of the recovery file.
-
-The [reference browser](../rust/src/desktop/usages.rs) indexes the open
-document, including applied draft changes. The [external change review](../rust/src/desktop/workspace/refresh.rs)
-compares the open draft's saved file versions with disk. It replays checked
-operations on the reviewed revision only. Every intermediate write must avoid
-external changes and final pending bytes must match the original draft exactly.
-For supported overlapping screen edits, the [object comparison](../rust/src/desktop/disk/objects.rs)
-checks the saved hash against the earliest undo bytes and compares ordered
-layers, types, names, faceplate references and group parents. A child of one
-unchanged group can be compared independently. Sibling order is recorded
-separately so a disk-only reorder survives replay. The editor verifies the
-entire result against that order and the chosen object versions before
-updating recovery. The journal lock protects both the saved revision and
-recovery copy comparison.
-
-The [disk review](../rust/src/desktop/disk.rs) uses metadata hints to prompt
-for a version check. It requires a reviewed choice to drop conflicting batches.
-Screen companions and all files in one operation batch stay together. Replayed
-writes must match the independent draft changes byte for byte.
-
-The optional [native link](../rust/src/link.rs) binds to IPv4 loopback for one
-project and one desktop session. HMAC-SHA256 covers fresh challenges, the
-project identity, port, direction and message. Requests are authenticated
-before JSON parsing. The desktop validates the saved and recovery versions
-before and after planning, and stages through the normal editor. The listener
-cannot save a project, approve scripts or access the Openness worker.
-
-[Registry reviews](../rust/src/registry/review.rs) keep capture contents and
-variant choices separate from [project embedding](../rust/src/editor/embed.rs).
-A clean project can receive a reviewed graph of definitions and graphics with
-pinned identities. Only the embedding path and its checked undo can add or
-remove those files. Ordinary batch edits and recovery records cannot supply
-asset writes. Existing embedded variants stay pinned.
-
-The [script editor](../rust/src/desktop/script_edit.rs) uses Tree-sitter for
-local syntax feedback and project data for device-scoped suggestions. It
-does not run scripts. The batch editor still validates submitted operations.
-The renderer evaluates [expressions](../rust/src/render/expression.rs) with a
-bounded grammar and typed operands, independently of the JavaScript worker.
-Unsupported references leave the static property in place.
-
-The [operator controls](../rust/src/desktop/scripts/operator.rs) share the scene's
-hit testing and inverse transforms. Operate creates no script worker. Switches,
-checkboxes and sliders without bindings update per-placement overlays. Direct
-tag input checks the mounted route, authorization, declaration, original value
-and type before accepting a write. The worker receives events only in an
-approved run. Locale and radix conversion are shared by the renderer and input
-editor, with whole-number formatting kept exact for wide integer tags.
-
-Script execution lives only in [desktop/scripts](../rust/src/desktop/scripts/mod.rs).
-The desktop opens bundles in Inspect and editable projects in Edit, with scripts off in both modes. It catalogs declared modules and bindings, rejects
-ambiguous owners and limits imports to in-memory modules from the same device.
-The review dialog shows the source and a SHA-256 fingerprint. The desktop recomputes
-the fingerprint before starting a run. It stores no standing permission. The digest
-detects changes to the reviewed catalog and provides no evidence of authorship.
-
-A separate [API inventory](../rust/src/desktop/scripts/inventory.rs) scans
-the reviewed source snapshot without starting a script worker. It resolves
-known lexical aliases and reports module initialization and function usage.
-Input and traversal limits keep the scan bounded. Links are available only in
-Inspect. The export excludes script bodies and user-defined names.
-
-Each top-level screen runs in a disposable desktop child process. The child receives
-bounded frames over anonymous pipes. It has a cleared environment, no project handle
-and no Siemens transport. QuickJS exposes a small simulated Unified API without
-host file, network, process or native module callbacks. Each entry module runs
-in a separate runtime per screen or faceplate placement. The desktop checks replies against
-the invocation's item and tag snapshot, the current device and declared types.
-It drops stale writes, keeps scenario inputs separate and applies item changes
-to a temporary projection. A rejected reply discards the worker and its timers.
-
-The [scene](../rust/src/render/scene.rs) supplies paint order, clip boundaries
-and transforms to the rasterizer, inspector and pointer handler. An address
-combines an item ID with the ordered container IDs and target paths from the
-root. Repeated windows can share a source and device tags while retaining their
-own properties, focus targets, timers and script state. Window navigation checks
-the owning device, refuses ambiguous or recursive targets and unloads descendants
-before their parent. Retiring a window discards pending effects for its old
-placement. A route can contain up to eight windows and faceplates in total.
-
-Compiled items use element IDs and verified child references. A declared
-interface can link a local tag to a parent input or device tag. Events cross
-one placement boundary per validated handler. Private tag inputs in scenarios
-include SHA-256 hashes of the original screen projections and definitions.
-The desktop validates all placements before applying any login or tag inputs.
-It saves the explicit inputs separately from temporary script changes.
-
-[Modal popups](../rust/src/desktop/scripts/popups.rs) retain up to four paused
-callers. Opening suspends the original session only after a reply passes
-validation. Closing unloads the active popup and resumes its caller without
-another Loaded event. The desktop rechecks watched values and keeps failure
-and interruption limits for the whole run. Inspect drops all suspended workers.
-Each active or paused surface can retain its own worker and texture.
-
-An opt-in window selector can activate another popup or the main screen after
-pending operations finish. When the separate [background scheduling option](../rust/src/desktop/scripts/popups/schedule.rs)
-is enabled, the UI services inactive sessions in turn. Only one call can be
-in flight. The host revalidates the owning surface, handler and item placement
-before applying a reply. All sessions share queue, binding and timer limits.
-Navigation and other changes to the active UI stay with the foreground session.
-
-Each call has a two-second parent watchdog in addition to the interpreter interrupt.
-Each runtime has a 32 MiB heap limit and a 256 KiB stack limit. The worker budgets
-128 MiB across retained module sources and QuickJS allocations. This budget excludes
-other process memory. On Linux x86-64, AArch64 and RISC-V 64 the worker requires a
-seccomp allowlist before loading scripts. Other platforms rely on process separation
-and the JS capability limits without that OS filter. Only run reviewed, trusted code.
-
-The following sections describe the existing Windows and browser architecture, including
-workflows that still need to migrate.
-
 ## Goals and audience
 
 - **PLC programmers** can inspect, simulate and edit projects in the desktop app. The CLI supports automation and diagnostics.
@@ -306,6 +61,105 @@ flowchart LR
 
 The Openness worker targets the V21.1 API on .NET Framework 4.8. The app and CLI use .NET 10. Worker isolation
 keeps Siemens assemblies out of the host process and lets the host survive a crash or hang inside Openness.
+
+## Rust library and CLI preview
+
+The [Rust workspace](../rust/README.md) builds a standalone library and a
+separate `deifinu-cli` executable. The Windows package uses the .NET CLI.
+The Windows and web apps continue to run their interactive renderer, editor
+and simulator in React and TypeScript. The two implementations exchange
+portable bundles and retained engineering files. The experimental native
+desktop and its QuickJS script host live on `experimental/rust-native`.
+
+### Capture and storage
+
+- `vci`, `projection` and `registry` turn retained SIMATIC SD sources and selected
+  faceplate definitions into portable bundles. The [RDF reader](../rust/src/rdf/compiled.rs)
+  pairs a single-device folder export with an explicitly confirmed compile.
+  It fingerprints the inputs and rechecks them before publication. List aliases
+  respect excluded graphics. Nested faceplates use exact versioned names and
+  registry pins. Decoded packages pass through the same review and registry
+  lock as directory captures. A review binds the inputs, selection, destination
+  and registry revision.
+- `bundle` validates the portable files against the repository schemas. The
+  [producer contract](../web/test/producerBundle.contract.test.ts) checks that
+  the web loader opens Rust-produced folders and archives. The
+  [editable archive reader](../rust/src/editor/bundle/archive.rs) stages a
+  validated snapshot under the destination parent, reopens it and publishes
+  into a new folder. It preserves the original editing baseline.
+- On Windows x64, `worker` verifies the original worker file set against the
+  embedded lock and communicates over its existing NDJSON protocol. A live
+  [capture](../rust/src/worker/capture.rs) checks the selected process, project,
+  device and software on a fresh attachment. It uses one worker for attachment,
+  whole-device export and confirmed detach. It validates temporary files against
+  the worker manifest and builds the snapshot from those same bytes. A cancelled
+  request cannot install a late capture.
+
+The [Saved matcher](../rust/src/rdf/live.rs) requires a unique software name
+in the worker inventory and compile manifests, an exact project name and an
+overlapping screen name. Software identity comes from the worker because a
+panel VCI path can contain just the station name. Missing or ambiguous matches
+leave a VCI-only capture with a diagnostic. A match establishes identity but
+cannot prove the compile is current. The reader fingerprints the engineering
+file, candidate catalogs and manifests, and selected Saved inputs before
+exporting. Changes detected during export, construction or publication stop
+the operation. Live capture is read-only and still needs verification in TIA
+Portal.
+
+### Editing and review
+
+`editor` and `batch` manage source versions, diagnostics, baseline comparisons,
+recoverable saves and undo. The in-memory `edits` module reads ordered mappings
+with the bounded SIMATIC SD parser, patches source ranges from Tree-sitter and
+reparses the result to check values and order. The JavaScript grammar supports
+reference checks, script refactoring and import comparisons without running
+project code. The [editor contract tests](../web/test/nativeEditor.contract.test.ts)
+compare the item catalogue and representative edit results with the browser editor.
+
+[Registry reviews](../rust/src/registry/review.rs) keep capture contents and
+variant choices separate from [project embedding](../rust/src/editor/embed.rs).
+A clean project can receive a reviewed graph of definitions and graphics with
+pinned identities. Only the embedding path and its checked undo can add or
+remove those files. Ordinary batch edits and recovery records cannot supply
+asset writes. Existing embedded variants stay pinned.
+
+The [structured assignment check](../rust/src/editor/structures.rs) compares
+a pinned faceplate declaration with a unique internal structure on the same
+device. It rejects incomplete or unsupported members. The edit changes the
+retained source assignment without granting permission to write runtime tags.
+
+The CLI's [offline readiness check](../rust/src/editor/readiness.rs) compares
+each screen and four companion files with the recorded baseline and a fresh VCI
+snapshot under the saved project's review lock. It preserves absent files as a
+distinct state. The library's [manual handoff](../rust/src/editor/handoff.rs)
+also checks package identity, captured baselines and tag merge eligibility.
+Publication rechecks both revisions before moving a complete staged folder to
+a new destination. A readback comparison rechecks the plan and all package
+bytes. Neither operation authorizes a TIA write. The Windows desktop retains
+the reviewed import workflow.
+
+The Rust CLI's `edit apply --live` requires a compatible Rust editor session
+on the experimental branch. Its [live link](../rust/src/link.rs) uses an
+authenticated IPv4 loopback connection scoped to one project and session.
+The Windows desktop and .NET CLI use a separate named-pipe protocol.
+The Rust client never falls back to writing files when the live link fails.
+
+### Headless rendering
+
+The Rust `render` command evaluates a screen with the selected device's tags,
+scenario and language without executing project scripts. The renderer evaluates
+[expressions](../rust/src/render/expression.rs) with a bounded grammar and
+typed operands. Unsupported references leave the static property in place.
+The [scene](../rust/src/render/scene.rs) supplies paint order, clipping and
+transforms for PNG export. Each placement has a separate address. Translucent
+containers composite their entire subtree before applying opacity.
+
+The optional [scene model](../rust/src/render/model.rs) supports
+[comparisons with the web viewer](../web/test/nativeScene.ts) across the demo
+screens and scenarios. [Raster comparisons](../rust/tests/browser_snapshots.rs)
+sample flat neighborhoods in four Playwright snapshots and straight strokes and
+arrowheads in a fifth. These checks do not establish matching font metrics,
+antialiasing or behavior in WinCC Unified Runtime.
 
 ## Worker protocol
 

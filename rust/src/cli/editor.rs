@@ -68,7 +68,8 @@ pub enum EditCommand {
         ops: PathBuf,
         #[arg(long)]
         dry_run: bool,
-        /// Send once to the open editor using DEIFINU_LIVE_LINK. Never save.
+        /// Send once to a compatible Rust editor via DEIFINU_LIVE_LINK. Never save.
+        /// The Windows .NET desktop uses a different protocol.
         #[arg(long)]
         live: bool,
     },

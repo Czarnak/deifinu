@@ -1,4 +1,4 @@
-//! Same diagnostic scene for desktop inspection and opt-in CLI comparisons.
+//! Diagnostic scene for inspection and opt-in CLI comparisons.
 //! Serialize the already evaluated state so the report matches the PNG.
 use super::{Address, Scene, text};
 use anyhow::Result;

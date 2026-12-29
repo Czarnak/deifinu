@@ -1,4 +1,4 @@
-"""Smoke-test the host Rust package without launching the GUI or live services."""
+"""Smoke-test the host Rust CLI package without connecting to live services."""
 
 import argparse
 import hashlib
@@ -15,8 +15,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts/package-rust.py"
 EXT = ".exe" if os.name == "nt" else ""
-EXECUTABLES = {"deifinu" + EXT, "deifinu-cli" + EXT}
-FILES = EXECUTABLES | {
+CLI = "deifinu-cli" + EXT
+FILES = {
+    CLI,
     "README.md", "LICENSE", "RUST-STD.html", "THIRD-PARTY-NOTICES.txt", "SHA256SUMS.txt",
 }
 
@@ -50,10 +51,10 @@ def inspect(output, temp):
         for filename in FILES:
             entry = archive.getinfo("deifinu/" + filename)
             mode = entry.external_attr >> 16
-            check(mode == (0o100755 if filename in EXECUTABLES else 0o100644),
+            check(mode == (0o100755 if filename == CLI else 0o100644),
                   f"Wrong file mode on {filename}")
             dest = Path(archive.extract(entry, temp))
-            if filename in EXECUTABLES:
+            if filename == CLI:
                 dest.chmod(0o755)
 
     root = temp / "deifinu"
@@ -62,13 +63,20 @@ def inspect(output, temp):
     check(sorted(actual) == sorted(expected), "Wrong package manifest")
     check((root / "LICENSE").read_bytes() == (ROOT / "LICENSE").read_bytes(), "Wrong license")
     notices = (root / "THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
-    for marker in ["quickjs/LICENSE", "eframe ", "fonts/UFL.txt", "fonts/OFL.txt"]:
-        check(marker in notices, f"Missing license for {marker}")
+    for crate in ["clap", "jsonschema", "resvg", "tree-sitter"]:
+        check(f"\n{crate} " in notices, f"Missing license for {crate}")
+    for crate in ["eframe", "epaint_default_fonts", "rquickjs-sys"]:
+        check(f"\n{crate} " not in notices, f"Unexpected desktop dependency {crate}")
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    local_cli = (".\\" if os.name == "nt" else "./") + CLI
+    for args in ("--help", "render --help"):
+        check(f"`{local_cli} {args}`" in readme, "Instructions must select the extracted Rust CLI")
+    check(f"`deifinu{EXT}`" not in readme, "Instructions refer to an absent desktop app")
     return root
 
 
 def smoke(root, temp):
-    cli = root / ("deifinu-cli" + EXT)
+    cli = root / CLI
     version = tomllib.loads((ROOT / "rust/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     actual = subprocess.check_output([cli, "--version"], cwd=temp, encoding="utf-8")
     check(actual.strip() == f"deifinu-cli {version}", "Unexpected packaged CLI version")
@@ -98,19 +106,26 @@ def test(profile):
         stale = temp / "stale.zip"
         folder = temp / "target" / profile
         folder.mkdir(parents=True)
-        executable = folder / ("deifinu" + EXT)
-        with (root / ("deifinu" + EXT)).open("rb") as stream:
+        executable = folder / CLI
+        with (root / CLI).open("rb") as stream:
             executable.write_bytes(stream.read(16))
         executable.chmod(0o755)
-        dep_info = folder / "deifinu.d"
+        dep_info = folder / "deifinu-cli.d"
         dep_info.write_text(f"{executable}: other-checkout/main.rs\n", encoding="utf-8")
         package(profile, stale, "Stale", CARGO_TARGET_DIR=str(folder.parent))
         check(not stale.exists(), "A stale package was published")
+        # The CLI consumes examples from disk and must not embed them.
+        main = str(ROOT / "rust/src/cli/main.rs").replace(" ", "\\ ")
+        demo = str(ROOT / "examples/render-demo.deifinu/bundle.json").replace(" ", "\\ ")
+        dep_info.write_text(f"{executable}: {main} {demo}\n", encoding="utf-8")
+        package(profile, stale, "embedded examples", CARGO_TARGET_DIR=str(folder.parent))
+        check(not stale.exists(), "A binary with embedded examples was packaged")
+        stray = str(temp / "extra.rs").replace(" ", "\\ ")
+        dep_info.write_text(f"{executable}: {main} {stray}\n", encoding="utf-8")
+        package(profile, stale, "Unexpected or untracked", CARGO_TARGET_DIR=str(folder.parent))
+        check(not stale.exists(), "A binary with an unknown build input was packaged")
         # A binary older than a local input must fail even in this checkout.
-        main = str(ROOT / "rust/src/desktop/main.rs").replace(" ", "\\ ")
         dep_info.write_text(f"{executable}: {main}\n", encoding="utf-8")
-        package(profile, stale, "embedded demos", CARGO_TARGET_DIR=str(folder.parent))
-        check(not stale.exists(), "A binary with an unknown demo inventory was packaged")
         os.utime(executable, (946684800, 946684800))
         package(profile, stale, "Rebuild the workspace", CARGO_TARGET_DIR=str(folder.parent))
         check(not stale.exists(), "A stale package was published")
