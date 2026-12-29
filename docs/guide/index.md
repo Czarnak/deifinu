@@ -90,10 +90,14 @@ for the scope of these checks.
 The Windows x64 preview also offers **Project → Read from TIA Portal…**.
 It needs the pinned worker, TIA Portal V21.1 and Openness permissions.
 Verify the process and path before choosing **Inspect devices**. Select
-the exact device and software. **Read entire HMI** reads all screens, tags
-and scripts. Use **Cancel read** to stop. After the worker detaches, review
-warnings and choose **Select screens…** for preview, comparison or export.
-This path still needs live validation. See the [native guide](https://github.com/Czarnak/deifinu/blob/main/rust/README.md#read-from-an-open-tia-portal-project)
+the exact device and software. Leave **Include matching Saved resources**
+checked to find compiled faceplates, images and lists automatically.
+**Read entire HMI** reads all screens, tags and scripts. Use **Cancel read**
+to stop. After the worker detaches, check the matched device and compile
+time if available. A **VCI only** warning means the capture has no compiled
+resources. For the latest faceplate versions, compile and save the HMI in
+Portal before reading it again. Choose **Select screens…** for preview,
+comparison or export. This path still needs live validation. See the [native guide](https://github.com/Czarnak/deifinu/blob/main/rust/README.md#read-from-an-open-tia-portal-project)
 for setup and limits.
 
 Choose **Operate** to use switches, unbound sliders and checkbox rows with

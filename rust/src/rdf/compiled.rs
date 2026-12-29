@@ -1,6 +1,5 @@
-//! Pair a folder-backed VCI export with a specific inspected compile.
-//! Shared names help detect a wrong selection. Only a separate, explicit
-//! confirmation permits exporting this unverified pair.
+//! Folder exports require explicit confirmation. Live captures use only
+//! the Saved resources verified against the worker's project and software.
 use super::*;
 use crate::{
     bundle::{Document, array},
@@ -12,6 +11,7 @@ use serde_json::{Value, json};
 pub(crate) struct Stamp {
     root: PathBuf,
     pub(crate) id: String,
+    pub(super) live: Option<Box<live::Discovery>>,
 }
 
 fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String {
@@ -29,14 +29,24 @@ impl Stamp {
         Self {
             root,
             id: fingerprint(files),
+            live: None,
         }
     }
 
+    pub(crate) fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
     pub(crate) fn verify(&self, start: Instant, full: bool) -> Result<()> {
+        if let Some(discovery) = &self.live {
+            discovery.verify(start).context(
+                "Cannot verify the original project and Saved devices. Read the HMI again.",
+            )?;
+        }
         let current = snapshot(&self.root, start, full)?;
         ensure!(
             fingerprint(&current) == self.id,
-            "The selected compile changed. Inspect and confirm the Saved folder again."
+            "The selected compile changed. Read the HMI or inspect the Saved folder again."
         );
         check(start)
     }
@@ -107,7 +117,7 @@ pub struct Saved {
 
 impl Saved {
     pub fn open(path: &Path) -> Result<Self> {
-        read(path, true)
+        read(path, true, Instant::now())
     }
     pub(crate) fn snapshot(&self) -> &Stamp {
         &self.stamp
@@ -120,6 +130,20 @@ impl Saved {
     }
     pub fn software(&self) -> Option<&str> {
         self.software.as_deref()
+    }
+
+    fn pairing_diagnostic(&self) -> (&'static str, &'static str) {
+        if self.stamp.is_live() {
+            (
+                "compiled-freshness-unverified",
+                "The Saved device matches the live project and HMI software. The compile may be older than the exported screens.",
+            )
+        } else {
+            (
+                "compiled-identity-user-confirmed",
+                "The VCI and Saved pair was confirmed by the user. Compile freshness is unverified.",
+            )
+        }
     }
 
     fn graphics(&self, bundle: &mut Bundle) -> Result<Value> {
@@ -170,7 +194,8 @@ impl Saved {
                 })
             })
             .collect::<Vec<_>>();
-        diagnostics.push(json!({"code":"compiled-identity-user-confirmed","message":"The VCI and Saved pair was confirmed by the user. Compile freshness is unverified."}));
+        let (code, message) = self.pairing_diagnostic();
+        diagnostics.push(json!({"code":code,"message":message}));
         let mut missing: Vec<_> = self
             .identity
             .names
@@ -193,7 +218,7 @@ impl Saved {
     pub fn pair(
         &self,
         workspace: &Workspace,
-        mut bundle: Bundle,
+        bundle: Bundle,
         confirmed: bool,
     ) -> Result<(Bundle, Value)> {
         ensure!(
@@ -205,6 +230,19 @@ impl Saved {
             "Confirm this exact pair separately with --confirm-unverified-compiled."
         );
         bundle.check_workspace(workspace)?;
+        self.enrich(workspace, bundle)
+    }
+
+    pub(crate) fn enrich(
+        &self,
+        workspace: &Workspace,
+        mut bundle: Bundle,
+    ) -> Result<(Bundle, Value)> {
+        let live = self.stamp.is_live();
+        ensure!(
+            live != workspace.from_folder() && bundle.compiled.is_none(),
+            "Unexpected Saved pairing mode."
+        );
         let start = Instant::now();
         self.stamp.verify(start, true)?;
         let mut manifest: Value = serde_json::from_slice(
@@ -234,7 +272,9 @@ impl Saved {
             "Select screens on exactly one VCI device."
         );
         let device = devices.into_iter().next().unwrap();
-        if let Some(software) = self.software()
+        // The worker verifies panel software separately from its station-only path.
+        if !live
+            && let Some(software) = self.software()
             && device != "."
         {
             ensure!(
@@ -243,15 +283,13 @@ impl Saved {
             );
         }
         ensure!(
-            overlap,
+            live || overlap,
             "The selected screens and Saved folder share no screen names."
         );
         let graphics = self.graphics(&mut bundle)?;
         let mut warnings = self.report.warnings.clone();
-        warnings.push(
-            "The VCI and Saved pair was confirmed by the user. Compile freshness is unverified."
-                .into(),
-        );
+        let (pair_code, pair_message) = self.pairing_diagnostic();
+        warnings.push(pair_message.into());
         let lists = lists::project(&self.files, &self.identity, &graphics, start, &mut warnings)?
             .or_else(|| Some(json!({"schemaVersion":"0.4","textLists":{},"graphicLists":{}})));
         let mut languages = array(&manifest["languages"]).to_vec();
@@ -294,7 +332,7 @@ impl Saved {
             .files
             .insert("bundle.json".into(), json_bytes(&manifest)?);
         let report = json!({
-            "identity":"user-confirmed","freshness":"unverified","savedContentId":self.stamp.id,
+            "identity":if live { "verified" } else { "user-confirmed" },"freshness":"unverified","savedContentId":self.stamp.id,
             "written":self.images.len(),"skipped":self.report.skipped,
             "named":self.images.values().filter(|i|i.name.is_some()).count(),
             "unnamed":self.images.values().filter(|i|i.name.is_none()).count(),
@@ -347,6 +385,8 @@ impl Saved {
         diagnostics.extend(warnings.iter().map(|message| {
             let code = if message == UNREADABLE_GRAPHICS {
                 "graphic-library-unavailable"
+            } else if message == pair_message {
+                pair_code
             } else {
                 "compiled-resource"
             };

@@ -75,9 +75,24 @@ struct Target<'a> {
     project: &'a Path,
     device: &'a str,
     software: &'a str,
+    include_saved: bool,
 }
 
 impl Target<'_> {
+    fn saved(&self, attached: &Attachment) -> Result<crate::rdf::Saved> {
+        ensure!(self.include_saved, "Saved resources were turned off.");
+        ensure!(
+            attached
+                .devices
+                .iter()
+                .filter(|d| d.software_name == self.software)
+                .count()
+                == 1,
+            "Multiple live devices have the selected HMI software name."
+        );
+        crate::rdf::Saved::for_live(&attached.project_path, self.software)
+    }
+
     fn select<'a>(&self, attached: &'a Attachment) -> Result<&'a Device> {
         ensure!(
             attached.process_id == self.pid
@@ -127,6 +142,27 @@ impl ReadControl {
         device: &str,
         software: &str,
     ) -> Result<Capture> {
+        self.read(pid, project, device, software, true)
+    }
+
+    pub fn capture_vci_only(
+        &self,
+        pid: u32,
+        project: &Path,
+        device: &str,
+        software: &str,
+    ) -> Result<Capture> {
+        self.read(pid, project, device, software, false)
+    }
+
+    fn read(
+        &self,
+        pid: u32,
+        project: &Path,
+        device: &str,
+        software: &str,
+        include_saved: bool,
+    ) -> Result<Capture> {
         ensure!(
             pid > 0
                 && pid <= i32::MAX as u32
@@ -161,6 +197,7 @@ impl ReadControl {
             project,
             device,
             software,
+            include_saved,
         };
         let (mut client, _) = Client::start(self)?;
         let result = read_session(&target, root, work.path(), |method, params, timeout| {
@@ -213,6 +250,9 @@ fn read_session(
     );
     let result = (|| -> Result<_> {
         let selected = target.select(&attached)?;
+        // Pin the project and compile before this potentially long export.
+        // An unavailable match still allows a clearly identified VCI-only read.
+        let saved = target.saved(&attached);
         let params = json!({
             "processId":target.pid,"projectPath":target.project,"device":target.device,
             "screens":[],"allScreens":true,"tags":true,"scripts":true,"includeEmptyTagTables":false,
@@ -220,7 +260,7 @@ fn read_session(
         });
         let timeout = Duration::from_secs(300 + selected.screen_count as u64 * 15);
         let export: Export = serde_json::from_value(request("hmi.export", params, timeout)?)?;
-        Ok((selected, export))
+        Ok((selected, export, saved))
     })();
     let cleanup =
         request("session.detach", json!({"workerAttachmentId":id}), REQUEST).and_then(|detached| {
@@ -230,8 +270,28 @@ fn read_session(
             );
             Ok(())
         });
-    let (device, export) = with_cleanup(result, cleanup)?;
-    validate(device, &attached, export, root, work)
+    let (device, export, saved) = with_cleanup(result, cleanup)?;
+    if let Ok(saved) = &saved {
+        saved.snapshot().verify(Instant::now(), true).context(
+            "Cannot verify the original Saved compile after export. Read the HMI again.",
+        )?;
+    }
+    validate(device, &attached, export, root, work, saved)
+}
+
+/// The catalog describes available resources, before a screen subset is built.
+pub fn compiled_summary(report: &Value) -> Option<String> {
+    let saved = &report["compiled"];
+    let device = saved["device"].as_str()?;
+    let types = saved["faceplateTypes"].as_u64()?;
+    let images = saved["images"].as_u64()?;
+    let timestamp = saved["compiledAt"]
+        .as_str()
+        .map(|t| format!(" · {t}"))
+        .unwrap_or_default();
+    Some(format!(
+        "Matched Saved {device}{timestamp} · {types} faceplate types · {images} images. Compile freshness is unverified."
+    ))
 }
 
 fn validate(
@@ -240,6 +300,7 @@ fn validate(
     export: Export,
     root: PathBuf,
     work: &Path,
+    saved: Result<crate::rdf::Saved>,
 ) -> Result<Capture> {
     let path = if device.is_pc_station {
         format!("{}/{}", device.device_name, device.software_name)
@@ -298,7 +359,7 @@ fn validate(
             .eq(confirmed.keys()),
         "Screen streams do not match the confirmed export."
     );
-    let workspace = Workspace::from_capture(root, files)?;
+    let mut workspace = Workspace::from_capture(root, files)?;
     let catalog = workspace.catalog();
     for item in crate::bundle::array(&catalog["screens"]) {
         let actual = item["path"].as_str().context("Missing source path.")?;
@@ -319,7 +380,19 @@ fn validate(
             warnings.push(warning);
         }
     }
-    let report = json!({"deviceName":device.device_name,"softwareName":device.software_name,
+    let compiled = match saved.and_then(|saved| {
+        workspace.match_live_saved(saved, &device.device_name, &device.software_name)
+    }) {
+        Ok(report) => report,
+        Err(error) => {
+            workspace.mark_vci_only();
+            warnings.push(format!(
+                "VCI only. {error} Compiled faceplates, images and lists may be missing."
+            ));
+            Value::Null
+        }
+    };
+    let report = json!({"deviceName":device.device_name,"softwareName":device.software_name,"compiled":compiled,
         "screens":device.screen_count, "isModified":export.is_modified || attached.is_modified, "warnings":warnings});
     Ok(Capture { workspace, report })
 }

@@ -163,6 +163,9 @@ enum Live {
         screens: Vec<String>,
         #[arg(long)]
         registry: Option<PathBuf>,
+        /// Skip the search for matching compiled faceplates and images in Saved.
+        #[arg(long)]
+        vci_only: bool,
         /// New .deifinu ZIP file outside the TIA project.
         #[arg(long)]
         output: PathBuf,
@@ -480,6 +483,7 @@ impl Command {
                 software,
                 screens,
                 registry,
+                vci_only,
                 output,
                 json,
             }) => {
@@ -496,7 +500,12 @@ impl Command {
                         "Reading {device} from TIA Portal {pid}. Respond to any Openness prompt in Portal."
                     );
                 }
-                let capture = worker::capture(pid, &project, &device, &software)?;
+                let capture = if vci_only {
+                    worker::ReadControl::default()
+                        .capture_vci_only(pid, &project, &device, &software)
+                } else {
+                    worker::capture(pid, &project, &device, &software)
+                }?;
                 let bundle = capture.workspace.build_with_registry(
                     &screens,
                     &[],
@@ -509,6 +518,9 @@ impl Command {
                 } else {
                     for warning in array(&report["warnings"]) {
                         eprintln!("Warning: {}", text(warning));
+                    }
+                    if let Some(summary) = worker::compiled_summary(&report) {
+                        println!("{summary}");
                     }
                     println!(
                         "Read {} screens. Bundle written to {}",
@@ -590,6 +602,41 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("Error: {error:#}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_capture_searches_saved_unless_vci_only_is_requested() {
+        let args = [
+            "deifinu-cli",
+            "live",
+            "capture",
+            "--pid",
+            "17",
+            "--project",
+            "Demo.ap21_1",
+            "--device",
+            "Device",
+            "--software",
+            "Panel",
+            "--output",
+            "Demo.deifinu",
+            "--json",
+        ];
+        for expected in [false, true] {
+            let flags = args.into_iter().chain(expected.then_some("--vci-only"));
+            let Command::Live(Live::Capture { vci_only, json, .. }) =
+                Cli::try_parse_from(flags).unwrap().command
+            else {
+                panic!("Expected live capture");
+            };
+            assert_eq!(vci_only, expected);
+            assert!(json);
         }
     }
 }

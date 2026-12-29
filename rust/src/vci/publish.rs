@@ -105,7 +105,11 @@ impl Bundle {
         if let Some(stamp) = &self.compiled {
             // Staging a large archive can take time. Recheck both inputs
             // immediately before publication, while the result is private.
-            self.check_workspace(&super::Workspace::read(&self.workspace)?)?;
+            // The live VCI source is the immutable worker snapshot. Its
+            // protected root is a TIA project, never a VCI input folder.
+            if !stamp.is_live() {
+                self.check_workspace(&super::Workspace::read(&self.workspace)?)?;
+            }
             stamp.verify(std::time::Instant::now(), true)?;
         }
         Ok(())

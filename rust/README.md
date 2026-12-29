@@ -661,27 +661,48 @@ Run `deifinu-cli doctor` to check the files without attaching.
    → Read from TIA Portal… → List running portals**. Verify the process ID and
    project path before choosing **Inspect devices**. Respond to any Openness
    access prompt in Portal.
-2. Select the exact device and software. **Read entire HMI** requests all
-   screens, tag tables and global scripts. This can take several minutes.
+2. Select the exact device and software. Leave **Include matching Saved
+   resources** checked for automatic faceplates, images and text and graphic
+   lists. **Read entire HMI** requests all screens, tag tables and global
+   scripts. This can take several minutes.
    **Cancel read** requests a stop and discards late results. Wait for the
    worker to close before exiting.
-3. Review any warnings about unsaved changes. Choose **Select screens…** to
-   preview or export a subset with dependencies. If an editable project is
+3. Look for **Matched Saved** and check the device, catalog counts and
+   compile time if present. The counts describe the available catalog.
+   **Select screens…** builds a preview or export for your selection and
+   its dependencies. If an editable project is
    already open, compare the captured workspace with it before replacing it.
    Project scripts still require the separate Run review.
+
+The reader looks under the attached project's `IM/HMI/I/<number>/Saved`.
+It checks the project name, unique HMI software and screen catalog. A match
+can still be out of date. Only the last saved compile is used, even if Portal
+has unsaved changes. For current faceplates, compile the device and save the
+project in Portal before reading. Repeated placements share an exact version
+of the definition and keep separate instance state. Registry choices still apply.
+
+If you see **VCI only**, check the reason before diagnosing missing faceplates.
+A missing, inaccessible or ambiguous compile leaves the screens available
+without Saved resources. You can also clear the checkbox for a VCI-only read.
+If a matched input changes or a required graphic or list is missing, the
+operation stops. Correct the compile and read again. You can still
+[confirm a separate offline pair](#include-compiled-resources-from-an-offline-export).
 
 For automation, use `deifinu-cli worker list-portals`, then
 `deifinu-cli live devices --pid PID --json`. Supply the exact returned values
 to `deifinu-cli live capture --pid PID --project PATH --device DEVICE --software SOFTWARE --output Capture.deifinu`.
 Choose a new ZIP path outside the TIA project. Optional `--screen` filters
 the resulting bundle after the full read. Repeat it for multiple roots.
-`--registry` resolves faceplates from an existing local registry. Treat
-captures and diagnostics as private project data.
+`--registry` resolves faceplates from an existing local registry.
+`--vci-only` skips automatic Saved discovery. With `--json`, check
+`compiled.identity` for `verified` and `compiled.freshness` for `unverified`.
+A null `compiled` entry comes with a reason in `warnings`. Treat captures
+and diagnostics as private project data.
 
 The reader rejects ambiguous screen names, incomplete exports and mismatched
 manifests. It accepts at most 8,192 files, 32 MiB per file and 64 MiB total.
-It does not pair compiled Saved resources, compile or save the Portal project,
-or send edits back. A successful synthetic test does not verify Openness or
+Saved resources have a separate 128 MiB input budget. The reader cannot
+compile or save the Portal project or send edits back. A successful synthetic test does not verify Openness or
 the resulting display on a panel. Follow the [live verification checklist](VERIFY-TIA.md)
 with a disposable project.
 
@@ -701,8 +722,7 @@ with a disposable project.
   during the current turn.
   Use the web editor for full JavaScript language service features. Server operations
   cannot run in the simulator.
-- Use the existing Windows app for live Saved pairing and direct,
-  human-approved TIA imports. The Rust preview is read-only toward Portal.
+- Use the existing Windows app for direct, human-approved TIA imports. The Rust preview is read-only toward Portal.
 - The standalone browser viewer still uses React. Automatic updates and
   signed Windows release packaging remain with the existing app.
 
