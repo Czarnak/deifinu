@@ -230,7 +230,9 @@ If another tool changed a different file while the draft is open, use
 **Reapply draft** if available. Inspect the new preview before saving. Overlapping
 edits can be reviewed using **Review overlaps…** or **Disk…**. Where individual
 objects can be identified, choose **Keep my edit** or **Keep disk version**,
-then **Apply choices**. Review the draft before saving. Unsupported conflicts
+then **Apply choices**. This includes uniquely named children of an unchanged
+group. If the stacking order changed only on disk, the dialog flags the change
+and keeps that order. Review the draft before saving. Unsupported conflicts
 stay blocked. Reapplying clears redo history.
 
 **Close and keep draft** stores applied edits for review when you next open the

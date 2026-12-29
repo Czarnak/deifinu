@@ -37,9 +37,10 @@ project scripts. It can run without Node.js, a webview or a Siemens installation
   writable scalar or assignable internal structure exists. Unsupported raw RDF
   layouts, standalone scripted dynamization and unresolved dependencies can
   prevent capture. Verify new encodings with representative exports.
-- The object comparison covers supported property and geometry batches on an
-  unchanged screen structure. Shared companions, ambiguous renames, reorders
-  and truncated history can require package review or a separate draft export.
+- The object comparison supports property and geometry edits on uniquely named
+  items, including children of one stable group. It preserves sibling reorders
+  made only on disk. Changed parents, types, names, shared companions or
+  truncated history can require package review or a separate draft export.
 - The native package is an unsigned, offline preview. Browser storage and
   downloads are browser features. The Windows host still owns its updater,
   signed distribution and direct import workflow. No automatic uploads or

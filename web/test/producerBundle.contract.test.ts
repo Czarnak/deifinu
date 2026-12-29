@@ -528,7 +528,25 @@ it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in 
     const folder = await open(folderPath, false, "0.6");
     const archive = await open(archivePath, true, "0.6");
     const bundles = [folder, archive];
-    if (rustCli) bundles.push(await open(direct, true, "0.6"));
+    if (rustCli) {
+      bundles.push(await open(direct, true, "0.6"));
+      // The two placements share a definition. Moving Pump must only edit its container.
+      const project = join(root, "edited.deifinu");
+      const ops = join(root, "move.json");
+      run("project", "create", project, "--from", folderPath);
+      await write(ops, JSON.stringify({
+        screen: screenPath, operations: [{ op: "moveItemBy", layer: "Main", item: "Pump", dx: -12, dy: 0 }],
+      }));
+      run("edit", "apply", project, "--ops", ops);
+      const edited = await open(project, false, "0.6");
+      const [valve, pump] = folder.screens[0]?.root.children[0]?.children ?? [];
+      expect(pump?.geometry?.x).toBe(264);
+      expect(edited.screens[0]?.root.children[0]?.children).toEqual([
+        valve, { ...pump, properties: { ...pump?.properties, Left: 252 }, geometry: { ...pump?.geometry, x: 252 } },
+      ]);
+      expect(edited.faceplates).toEqual(folder.faceplates);
+      bundles.push(edited);
+    }
     for (const compiled of bundles) {
       const instances = compiled.screens[0]?.root.children[0]?.children ?? [];
       expect(instances.map(node => node.name)).toEqual(["Valve", "Pump"]);

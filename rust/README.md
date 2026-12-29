@@ -259,12 +259,17 @@ With applied edits, review the external changes and affected batches first.
 You can also reach this dialog from **Check external changes… → Review overlaps…**.
 
 For compatible property and geometry edits on the same screen, the dialog
-shows changes by object. Independent edits are retained. For a conflict,
-choose **Keep my edit** or **Keep disk version** and select **Apply choices**.
-The app rechecks the exact objects and saved revision. If it cannot reproduce
-the selected versions, the draft stays open. Reordering objects, renaming,
-editing companions and mixing several targets in one batch can prevent this
-comparison. Export a separate ZIP before discarding work.
+shows changes by object. This includes uniquely named children of a single
+unchanged group. Independent edits are retained. If another editor changed
+the stacking order of siblings, the dialog flags it and keeps the disk order.
+For a conflict, choose **Keep my edit** or **Keep disk version** and select
+**Apply choices**.
+
+The app rechecks the objects, stacking order and saved revision. If it cannot
+reproduce the selected versions, the draft stays open. Changes to group
+parents, names, faceplate types or companions can prevent this comparison.
+Nested groups and batches with several targets can also require package
+review. Export a separate ZIP before discarding work.
 
 For changes that require package review, **Reapply independent edits** keeps disk versions of overlapping packages and
 requires explicit confirmation before dropping any affected local batches from
