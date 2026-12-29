@@ -34,6 +34,17 @@ See the [architecture guide](docs/architecture.md) for the component boundaries.
 Run the commands from the repository root unless noted. The [CI workflow](.github/workflows/ci.yml)
 includes the stub build, web checks, worker verification and private-data guard.
 
+### Temporary Actions budget limit
+
+Only the private-data guard runs automatically on pull requests. Run the affected
+checks locally before merging. To run full suites on demand, use **Actions → CI**,
+**Rust** or **Browser and HMI tests**, then **Run workflow** on the branch to check.
+Version tags still run CI. Merging to main does not repeat the checks.
+
+When the budget resets, revert the budget change through a pull request. Do this
+before preparing a release. Release validation requires successful CI and browser
+**push** runs on the exact main commit. Manual runs cannot qualify it.
+
 ### Native Rust preview
 
 The [native guide](rust/README.md) describes the build and current scope. The native

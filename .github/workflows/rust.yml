@@ -1,9 +1,8 @@
 name: Rust
 
 on:
-  pull_request:
-  push:
-    branches: [main]
+  # Temporary Actions budget limit. See CONTRIBUTING.md before a release.
+  workflow_dispatch:
 
 permissions:
   contents: read
