@@ -9,10 +9,11 @@ priv/**
 .claude/**
 .codex/**
 
-# .NET build output
+# Local build output
 bin/
 obj/
 TestResults/
+/target/
 
 # Web
 node_modules/
@@ -27,6 +28,3 @@ web/dist/
 .vs/
 *.user
 .vscode/
-
-# Rust build output
-/target/

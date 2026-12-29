@@ -24,8 +24,7 @@ See the [architecture guide](docs/architecture.md) for the component boundaries.
 | ---------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Windows 10/11 x64                                    | The .NET parts (worker, desktop app, CLI).                                     |
 | [.NET 10 SDK](https://dotnet.microsoft.com/download) | Install the exact SDK version in [global.json](global.json). |
-| [Node.js 24](https://nodejs.org/) (with npm)         | Building the web UI and .NET CLI editor, and running web tests.                |
-| Stable Rust, Cargo and a C toolchain                  | Building the Rust desktop, CLI and Tree-sitter grammars.                 |
+| [Node.js 24](https://nodejs.org/) (with npm)         | Building the web UI and the CLI editor, and running web tests.                |
 | PowerShell 7 (`pwsh`)                                | The repository scripts in `scripts/`.                                          |
 | TIA Portal V21.1 with Openness _(optional)_          | Building against the installed API and verifying the live integration.        |
 
@@ -33,53 +32,6 @@ See the [architecture guide](docs/architecture.md) for the component boundaries.
 
 Run the commands from the repository root unless noted. The [CI workflow](.github/workflows/ci.yml)
 includes the stub build, web checks, worker verification and private-data guard.
-
-### Temporary Actions budget limit
-
-Only the private-data guard runs automatically on pull requests. Run the affected
-checks locally before merging. To run full suites on demand, use **Actions → CI**,
-**Rust** or **Browser and HMI tests**, then **Run workflow** on the branch to check.
-Version tags still run CI. Merging to main does not repeat the checks.
-
-When the budget resets, revert the budget change through a pull request. Do this
-before preparing a release. Release validation requires successful CI and browser
-**push** runs on the exact main commit. Manual runs cannot qualify it.
-
-### Native Rust preview
-
-The [native guide](rust/README.md) describes the build and current scope. The native
-build is independent of the web toolchain. Use the same version for the Rust package and
-`Version.props` when changing the product version. Check in the root Cargo lockfile.
-
-```sh
-cargo fmt --all --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo build --locked --workspace
-cargo test --locked --workspace
-cargo test --locked --no-default-features
-```
-
-For an offline archive smoke test, run `python3 scripts/test-rust-package.py --profile debug`
-immediately after the workspace build. Use Python 3.11 or newer and keep the host
-Cargo cache for dependency notices. The test verifies both binaries, extracted
-checksums and a CLI render of the synthetic example. The package checks the
-embedded files against Git. When adding a demo asset, update the explicit list in
-`rust/src/desktop/examples.rs` and commit the synthetic files before packaging.
-This creates no release.
-
-The desktop builds QuickJS for approved project scripts. Keep the editor, CLI
-and bundle readers independent of execution. Exercise the real child process with
-`cargo test --locked --release --test scripts` when changing the simulator.
-On Windows this checks redirected pipes with the GUI subsystem.
-
-To compare the native and web editors and check bundle interoperability, install the web
-dependencies with `npm --prefix web ci`. Set `DEIFINU_RUST_CLI` to the absolute path of the built
-`target/debug/deifinu-cli` executable (with `.exe` on Windows), then run
-`npm --prefix web test -- test/producerBundle.contract.test.ts test/nativeEditor.contract.test.ts`.
-Keep `rust/src/edits/catalogue.json` in sync with the web catalogue. The contract test compares every
-entry, including measured defaults and event signatures. The [Rust workflow](.github/workflows/rust.yml)
-exercises the native app and CLI on Linux, Windows and macOS. The .NET producer and compiled
-resource tests run separately in the existing Windows workflow.
 
 ### .NET without TIA Portal (reference stubs)
 

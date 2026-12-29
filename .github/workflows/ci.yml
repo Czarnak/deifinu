@@ -1,9 +1,8 @@
 name: CI
 
 on:
-  # Temporary Actions budget limit. Keep the guard automatic on every PR.
-  workflow_dispatch:
   push:
+    branches: [main]
     tags: ['v*']
   pull_request:
 
@@ -16,7 +15,6 @@ concurrency:
 
 jobs:
   dotnet:
-    if: github.event_name != 'pull_request'
     name: .NET (Windows, reference stubs)
     runs-on: windows-latest
     timeout-minutes: 30
@@ -72,7 +70,7 @@ jobs:
         env:
           WORKER_BASELINE: ${{ github.event.pull_request.base.sha || github.event.before }}
         run: |
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -or $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
               ./scripts/verify-worker-lock.ps1
           } else {
               ./scripts/verify-worker-lock.ps1 -Baseline $env:WORKER_BASELINE
@@ -148,7 +146,6 @@ jobs:
           retention-days: 14
 
   web:
-    if: github.event_name != 'pull_request'
     name: Web (Linux)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -210,8 +207,8 @@ jobs:
           GUARD_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           GUARD_HEAD: ${{ github.event.pull_request.head.sha || github.event.after }}
         run: |
-          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -or $env:GUARD_HEAD -match '^0+$') {
-              # Manual runs and deleted refs have no push range.
+          if ($env:GUARD_HEAD -match '^0+$') {
+              # A deleted ref has no newly published commits.
               pwsh -NoProfile -File scripts/check-private-data.ps1
               exit $LASTEXITCODE
           }
