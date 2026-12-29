@@ -137,8 +137,10 @@ operations on the reviewed revision only. Every intermediate write must avoid
 external changes and final pending bytes must match the original draft exactly.
 For supported overlapping screen edits, the [object comparison](../rust/src/desktop/disk/objects.rs)
 checks the saved hash against the earliest undo bytes and compares ordered
-layers, types, names and siblings. It replays checked batches and verifies
-the entire resulting document against the chosen object versions before
+layers, types, names, faceplate references and group parents. A child of one
+unchanged group can be compared independently. Sibling order is recorded
+separately so a disk-only reorder survives replay. The editor verifies the
+entire result against that order and the chosen object versions before
 updating recovery. The journal lock protects both the saved revision and
 recovery copy comparison.
 

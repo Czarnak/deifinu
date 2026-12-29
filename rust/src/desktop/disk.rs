@@ -679,6 +679,92 @@ mod tests {
         number(&node["properties"]["Left"]).unwrap()
     }
 
+    fn save_main(root: &Path, operations: Value) -> Result<Project> {
+        let disk = Project::open(root)?;
+        let plan = batch::apply(&disk, &json!({"screen":"Main","operations":operations}))?;
+        ensure!(plan.success(), "{:?}", plan.diagnostics);
+        disk.save(plan.changes)
+    }
+
+    fn group_tiles(root: &Path, desk: &mut Desk) -> Result<()> {
+        save_main(
+            root,
+            json!([
+                {"op":"groupItems","name":"Panel","items":["LeftTile","RightTile"]}
+            ]),
+        )?;
+        desk.open(root)
+    }
+
+    #[test]
+    fn disk_stacking_order_survives_draft_edits_to_stable_siblings_and_undo() -> Result<()> {
+        for grouped in [false, true] {
+            let (_dir, root, mut desk) = object_fixture()?;
+            if grouped {
+                group_tiles(&root, &mut desk)?;
+            }
+            desk.selected = Some(usize::from(grouped));
+            shift_local(&mut desk, "LeftTile", 36)?;
+            let disk = save_main(
+                &root,
+                json!([
+                    {"op":"moveItem","item":"RightTile","left":61,"top":4},
+                    {"op":"orderItem","item":"RightTile","index":0}
+                ]),
+            )?;
+            let pending = review(&mut desk)?;
+            assert!(pending.objects.is_some() && pending.allowed());
+            desk.accept_disk(&pending)?;
+            let items = nodes(&desk.doc.screens[0]);
+            assert_eq!(items[usize::from(grouped)]["name"], "RightTile");
+            assert_eq!(items[desk.selected.unwrap()]["name"], "LeftTile");
+            assert_eq!(left(&desk, "LeftTile"), 36.);
+            assert_eq!(left(&desk, "RightTile"), 61.);
+            assert_eq!(Project::open(&root)?.revision(), disk.revision());
+            let mut reopened = Desk::default();
+            reopened.open(&root)?;
+            let Some(Dialog::Recover(record)) = reopened.draft.dialog.take() else {
+                panic!("missing recovery");
+            };
+            reopened.restore_draft(&record)?;
+            assert_eq!(
+                reopened.project.as_ref().unwrap().revision(),
+                desk.project.as_ref().unwrap().revision()
+            );
+            reopened.history_step(false)?;
+            assert_eq!(
+                reopened.project.as_ref().unwrap().revision(),
+                disk.revision()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_children_require_a_choice_for_conflicts_and_a_stable_parent() -> Result<()> {
+        let (_dir, root, mut desk) = object_fixture()?;
+        group_tiles(&root, &mut desk)?;
+        shift_local(&mut desk, "LeftTile", 36)?;
+        shift_disk(&root, "LeftTile", 57)?;
+        let mut pending = review(&mut desk)?;
+        assert!(!pending.allowed());
+        pending.objects.as_mut().unwrap().pick(true);
+        assert!(pending.allowed());
+        let disk = save_main(
+            &root,
+            json!([
+                {"op":"moveItemBy","item":"Panel","dx":35,"dy":0}
+            ]),
+        )?;
+        let recovery = disk.read_recovery()?;
+        assert!(desk.accept_disk(&pending).is_err());
+        let fresh = review(&mut desk)?;
+        assert!(fresh.objects.is_none() && !fresh.allowed());
+        assert_eq!(disk.read_recovery()?, recovery);
+        assert_eq!(left(&desk, "LeftTile"), 36.);
+        Ok(())
+    }
+
     #[test]
     fn two_objects_share_the_screen_without_losing_disk_changes_or_recovery() -> Result<()> {
         let (_dir, root, mut desk) = object_fixture()?;

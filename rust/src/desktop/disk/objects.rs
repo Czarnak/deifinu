@@ -2,16 +2,72 @@
 //! original TIA baseline was the user's last save. Keep requests indivisible.
 use super::*;
 use deifinu::projection;
+use unicode_normalization::UnicodeNormalization;
 
-type Key = (String, String);
-type Items = BTreeMap<Key, Value>;
-struct Snapshot {
-    shell: Vec<u8>,
-    items: Items,
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Key {
+    layer: Arc<str>,
+    group: Option<Arc<str>>,
+    item: String,
 }
 
-// Accept the same screen, layers, z-order, names and object types only.
-// Keep grouped subtrees as units. An unaddressable child cannot be merged.
+#[derive(Default)]
+struct Snapshot {
+    shell: Vec<u8>,
+    order: Vec<String>,
+    items: BTreeMap<Key, Value>,
+}
+
+impl Snapshot {
+    fn collect(
+        &mut self,
+        body: &mut Value,
+        layer: &Arc<str>,
+        group: Option<&Arc<str>>,
+        names: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let Some(children) = body.get_mut("Items") else {
+            return Ok(());
+        };
+        let siblings = children.as_object_mut().context("Invalid items")?;
+        for (name, item) in siblings.iter_mut() {
+            ensure!(
+                names.insert(name.nfc().collect::<String>().to_lowercase()),
+                "Ambiguous item"
+            );
+            self.order.push(name.clone());
+            let kind = item["ObjectType"].as_str().context("Invalid type")?;
+            if kind == "HmiGroup" {
+                // Match the editor's one supported group level. Keep parent
+                // properties in the shell so the child's frame cannot change.
+                ensure!(group.is_none(), "Nested group");
+                self.collect(item, layer, Some(&Arc::from(name.as_str())), names)?;
+                continue;
+            }
+            let identity = if kind == "HmiFaceplateContainer" {
+                let contained = item.get("ContainedType");
+                ensure!(
+                    contained.is_none_or(Value::is_string),
+                    "Invalid faceplate type"
+                );
+                serde_json::json!([kind, contained])
+            } else {
+                Value::String(kind.to_owned())
+            };
+            let key = Key {
+                layer: layer.clone(),
+                group: group.cloned(),
+                item: name.clone(),
+            };
+            self.items.insert(key, std::mem::replace(item, identity));
+        }
+        // Normalize only the comparison shell. Unique names in traversal
+        // order capture stacking separately for the final replay check.
+        siblings.sort_keys();
+        Ok(())
+    }
+}
+
 fn split(bytes: &[u8], name: &str) -> Result<Snapshot> {
     ensure!(
         bytes.len() <= 4 * 1024 * 1024,
@@ -24,26 +80,13 @@ fn split(bytes: &[u8], name: &str) -> Result<Snapshot> {
     let layers = screens.get_mut(name).context("Changed screen")?["Layers"]
         .as_object_mut()
         .context("Missing layers")?;
-    let mut items = Items::new();
+    let mut snapshot = Snapshot::default();
     let mut names = BTreeSet::new();
     for (layer, body) in layers {
-        if let Some(children) = body.get_mut("Items") {
-            for (name, item) in children.as_object_mut().context("Invalid items")? {
-                ensure!(names.insert(name.to_lowercase()), "Ambiguous item");
-                let kind = item["ObjectType"]
-                    .as_str()
-                    .context("Invalid type")?
-                    .to_owned();
-                let original = std::mem::replace(item, Value::String(kind));
-                items.insert((layer.clone(), name.clone()), original);
-            }
-        }
+        snapshot.collect(body, &Arc::from(layer.as_str()), None, &mut names)?;
     }
-    // Serialized mapping order matters, including layer and sibling order.
-    Ok(Snapshot {
-        shell: serde_json::to_vec(&doc)?,
-        items,
-    })
+    snapshot.shell = serde_json::to_vec(&doc)?;
+    Ok(snapshot)
 }
 
 struct Choice {
@@ -58,6 +101,7 @@ pub(super) struct Merge {
     pub source: String,
     view: String,
     choices: BTreeMap<Key, Choice>,
+    reordered: bool,
     pub adjusted: BTreeMap<usize, Value>,
 }
 
@@ -125,7 +169,7 @@ impl Merge {
         let local = split(&current.read(&source)?, &old.name)?;
         let disk = split(&disk.read(&source)?, &old.name)?;
         ensure!(
-            base.shell == local.shell && base.shell == disk.shell,
+            base.shell == local.shell && base.order == local.order && base.shell == disk.shell,
             "Changed screen structure"
         );
         let mut choices = BTreeMap::<Key, Choice>::new();
@@ -158,7 +202,10 @@ impl Merge {
                 let key = base
                     .items
                     .keys()
-                    .find(|(layer, n)| n == item && op["layer"].as_str().is_none_or(|l| l == layer))
+                    .find(|key| {
+                        key.item == item
+                            && op["layer"].as_str().is_none_or(|l| l == key.layer.as_ref())
+                    })
                     .context("Ambiguous item")?;
                 ensure!(selected.is_none_or(|k| k == key), "Mixed batch");
                 selected = Some(key);
@@ -167,10 +214,7 @@ impl Merge {
             let a = &base.items[key];
             let b = &local.items[key];
             let c = &disk.items[key];
-            ensure!(
-                a != b && b != c && a["ObjectType"] != "HmiGroup",
-                "Unsupported target"
-            );
+            ensure!(a != b && b != c, "Unsupported target");
             let choice = choices.entry(key.clone()).or_insert_with(|| Choice {
                 steps: BTreeSet::new(),
                 conflict: a != c,
@@ -230,6 +274,7 @@ impl Merge {
             source,
             view,
             choices,
+            reordered: base.order != disk.order,
             adjusted,
         })
     }
@@ -256,7 +301,9 @@ impl Merge {
         }
         let result = split(&next.read(&self.source)?, &self.screen)?;
         ensure!(
-            result.shell == expected.shell && result.items == expected.items,
+            result.shell == expected.shell
+                && result.order == expected.order
+                && result.items == expected.items,
             "The selected operations cannot reproduce these objects exactly. Nothing was changed. Keep disk versions or export the current draft."
         );
         Ok(())
@@ -265,9 +312,22 @@ impl Merge {
     pub fn show(&mut self, ui: &mut egui::Ui) {
         section(ui, "Changes by object");
         ui.label("Choose a version for each conflict. Independent edits are retained. The app will check the resulting objects again before replacing the recovery copy.");
-        for ((layer, item), choice) in &mut self.choices {
+        if self.reordered {
+            ui.label(
+                "The stacking order changed on disk. Applying these choices keeps that order.",
+            );
+        }
+        for (key, choice) in &mut self.choices {
             ui.group(|ui| {
-                ui.strong(format!("{} / {layer} / {item}", self.screen));
+                let group = key
+                    .group
+                    .as_ref()
+                    .map(|name| format!("{name} / "))
+                    .unwrap_or_default();
+                ui.strong(format!(
+                    "{} / {} / {group}{}",
+                    self.screen, key.layer, key.item
+                ));
                 for (field, local, remote) in &choice.preview {
                     ui.monospace(format!("{field}   Draft {local}   Disk {remote}"));
                 }
@@ -291,4 +351,25 @@ impl Merge {
             choice.local = Some(local);
         }
     }
+}
+
+#[test]
+fn comparison_rejects_duplicate_targets_and_distinguishes_faceplate_types() -> Result<()> {
+    let source = "Screens:
+  Main:
+    Layers:
+      Layer_0:
+        Items:
+          Motor: { ObjectType: HmiFaceplateContainer, ContainedType: Drive_V_1_0 }
+          Panel:
+            ObjectType: HmiGroup
+            Items:
+              Lamp: { ObjectType: HmiRectangle }
+";
+    let snapshot = split(source.as_bytes(), "Main")?;
+    let duplicate = source.replace("Lamp", "MOTOR");
+    assert!(split(duplicate.as_bytes(), "Main").is_err());
+    let replaced = source.replace("Drive_V_1_0", "Drive_V_2_0");
+    assert_ne!(snapshot.shell, split(replaced.as_bytes(), "Main")?.shell);
+    Ok(())
 }
