@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, expectTypeOf, it } from "vitest";
+import type { CompiledFaceplateElement, FaceplateDefinition } from "../src/generated/types";
 import {
   validateBundleManifest,
   validateFaceplateDefinition,
@@ -487,8 +488,54 @@ describe("list index validation", () => {
   });
 });
 
-describe("faceplate script fields", () => {
+describe("faceplate definition", () => {
   const identity = { type: "Demo", version: "1.0", compiledName: "Demo_V_1_0" };
+
+  it("retains populated and empty objects in dynamics and parts", () => {
+    const definition = {
+      ...identity,
+      screenItems: [{
+        elementId: 7,
+        dynamics: {
+          Text: {
+            dynamicType: "ScriptDynamic",
+            scriptDynamic: {
+              scriptHandler: { objectId: 2, elementId: 3 },
+              tagTriggerMode: "Automatic",
+            },
+            extension: [true, null],
+          },
+          BackColor: {},
+        },
+        parts: [{ name: "Panel", id: 1, extension: { visible: true } }, {}],
+      }],
+    } satisfies FaceplateDefinition;
+
+    expect(validateFaceplateDefinition(clone(definition))).toEqual({ ok: true, value: definition });
+  });
+
+  it("excludes primitive dynamics and array parts from the generated element type", () => {
+    expectTypeOf({ dynamics: { Text: 1 } }).not.toExtend<CompiledFaceplateElement>();
+    expectTypeOf({ parts: [["Panel"]] }).not.toExtend<CompiledFaceplateElement>();
+  });
+
+  it.each([
+    { value: 1 },
+    { value: "invalid" },
+    { value: false },
+    { value: null },
+    { value: [] },
+  ])("rejects $value as a dynamic value and a part", ({ value }) => {
+    const result = validateFaceplateDefinition({
+      ...identity,
+      screenItems: [{ dynamics: { Text: value }, parts: [value] }],
+    });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors).toContain("screenItems[0].dynamics.Text: must be object");
+      expect(result.errors).toContain("screenItems[0].parts[0]: must be object");
+    }
+  });
 
   it("normalizes singleton and array collections without changing the decoded values", () => {
     const script = {
