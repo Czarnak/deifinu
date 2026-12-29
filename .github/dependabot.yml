@@ -47,21 +47,6 @@ updates:
       - dependency-name: "*"
         update-types: ["version-update:semver-patch"]
 
-  - package-ecosystem: "cargo"
-    directory: "/"
-    schedule:
-      interval: "weekly"
-    commit-message:
-      prefix: "chore"
-    groups:
-      cargo-minor:
-        applies-to: version-updates
-        patterns: ["*"]
-        update-types: ["minor"]
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-patch"]
-
   - package-ecosystem: "nuget"
     directory: "/"
     schedule:

@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,27 +12,8 @@ import { buildViewScene } from "../src/render/view";
 import type { HostTransport } from "../src/transport";
 import { buildVciSession } from "../src/transport/vciSession";
 
-// The required .NET producer gate must still exercise the DLL and its review flow.
-const requireDotnet = process.env.DEIFINU_REQUIRE_PRODUCER_CONTRACT === "1";
-const rustCli = requireDotnet ? undefined : process.env.DEIFINU_RUST_CLI;
-const producer = rustCli || process.env.DEIFINU_CONTRACT_CLI;
-const skipProducer = !producer && !requireDotnet;
-
-function command(args: string[]): [string, string[]] {
-  if (!producer) throw new Error("Set DEIFINU_CONTRACT_CLI to the CLI DLL or DEIFINU_RUST_CLI to the Rust executable.");
-  return rustCli ? [resolve(producer), args] : ["dotnet", [resolve(producer), ...args]];
-}
-
-function run(...args: string[]): string {
-  return execFileSync(...command(args), { encoding: "utf8", timeout: 15_000 });
-}
-
-function attempt(args: string[]) {
-  const result = spawnSync(...command(args), { encoding: "utf8", timeout: 15_000 });
-  if (result.error) throw result.error;
-  return result;
-}
-
+const cli = process.env.DEIFINU_CONTRACT_CLI;
+const skipProducer = !cli && process.env.DEIFINU_REQUIRE_PRODUCER_CONTRACT !== "1";
 const screenPath = "Demo/Panel/Screens/Overview.screen.hmi.yml";
 const tagPath = "Demo/Panel/HMI tags/Demo.hmi.yml";
 const compiledName = "ExampleValve_V_1_0";
@@ -87,14 +68,16 @@ function fileSelection(folder: string, files: ReadonlyMap<string, Uint8Array<Arr
 }
 
 it.skipIf(skipProducer)("opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts", async () => {
+  if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
   const expectedVersion = await productVersion();
-  const root = await mkdtemp(join(await realpath(tmpdir()), "deifinu-producer-contract-"));
+  const root = await mkdtemp(join(tmpdir(), "deifinu-producer-contract-"));
   const workspace = join(root, "workspace");
   const capture = join(root, "capture");
   const registry = join(root, "registry");
   const archive = join(root, "render.deifinu");
   const folder = join(root, "render-folder");
   const version = join(capture, "ExampleValve", "v1.0");
+  const run = (...args: string[]) => execFileSync("dotnet", [resolve(cli), ...args], { timeout: 15_000 });
 
   try {
     await write(join(workspace, screenPath), `#Version: 2.0
@@ -264,12 +247,14 @@ async function withCompiledFixture(
     saved: string;
     useScreen: (name: string) => Promise<void>;
     cliArgs: (output: string, archive: boolean) => string[];
+    run: (...args: string[]) => string;
     open: (output: string, archive: boolean, schemaVersion: string) => Promise<OpenedBundle>;
     bundle: (output: string, archive: boolean) => Promise<OpenedBundle>;
   }) => Promise<void>,
 ): Promise<void> {
-  if (!producer) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
-  expect((await stat(resolve(producer))).isFile()).toBe(true);
+  if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
+  const executable = resolve(cli);
+  expect((await stat(executable)).isFile()).toBe(true);
   for (const file of [
     "general/ChromIdentification.rdf", textLists, graphicLists, "general/textLibrary_2_1033.rdf",
     imageLibrary, "faceplates/faceplate_17.rdf", "faceplates/faceplate_18.rdf", "faceplates/faceplate_19.rdf",
@@ -278,13 +263,13 @@ async function withCompiledFixture(
     expect(bytes.subarray(0, 4), file).toEqual(Buffer.from([82, 68, 70, 0]));
   }
 
-  const root = await mkdtemp(join(await realpath(tmpdir()), "deifinu-binary-contract-"));
+  const root = await mkdtemp(join(tmpdir(), "deifinu-binary-contract-"));
   const workspace = join(root, "workspace");
   const saved = join(root, savedPath);
   const registry = join(root, "registry");
   const expectedVersion = await productVersion();
   const cliArgs = (output: string, archive: boolean) => [
-    "vci", "bundle", workspace, output, "--compiled", saved,
+    executable, "vci", "bundle", workspace, output, "--compiled", saved,
     "--confirm-unverified-compiled", "--registry", registry, ...(archive ? ["--zip"] : []),
   ];
   const open = async (output: string, archive: boolean, schemaVersion = "0.5") => {
@@ -305,9 +290,10 @@ async function withCompiledFixture(
           await cp(join(compiledFixture, companion), join(workspace, dirname(screenPath), companion));
         }
       },
+      run: (...args) => execFileSync("dotnet", [executable, ...args], { encoding: "utf8", timeout: 15_000 }),
       open,
       bundle: (output, archive) => {
-        run(...cliArgs(output, archive));
+        execFileSync("dotnet", cliArgs(output, archive), { timeout: 15_000 });
         return open(output, archive);
       },
     });
@@ -356,7 +342,7 @@ it.skipIf(skipProducer)("opens compiled graphics and lists from a folder and ZIP
   await withCompiledFixture(async ({ root, cliArgs, bundle }) => {
     const folderPath = join(root, "bundle-folder");
     const unconfirmed = cliArgs(folderPath, false).filter((option) => option !== "--confirm-unverified-compiled");
-    const refused = attempt(unconfirmed);
+    const refused = spawnSync("dotnet", unconfirmed, { encoding: "utf8", timeout: 15_000 });
     expect(refused.error).toBeUndefined();
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain("Confirm this exact pair separately");
@@ -422,7 +408,7 @@ async function verifyGraphicIdentity() {
     await cp(join(identity, "excluded.rdf"), join(saved, imageLibrary));
     for (const archive of [false, true]) {
       const output = join(root, archive ? "excluded.deifinu" : "excluded");
-      const result = attempt([...cliArgs(output, archive), "--json"]);
+      const result = spawnSync("dotnet", [...cliArgs(output, archive), "--json"], { encoding: "utf8", timeout: 15_000 });
       expect(result.error).toBeUndefined();
       expect(result.status).toBe(1);
       expect(JSON.parse(result.stdout)).toMatchObject({
@@ -483,7 +469,7 @@ it.skipIf(skipProducer)("rejects a missing required compiled image for folder an
     const folder = join(root, "rejected-folder");
     const newArchive = join(root, "rejected.deifinu");
     for (const [output, zip] of [[folder, false], [newArchive, true]] as const) {
-      const result = attempt([...cliArgs(output, zip), "--json"]);
+      const result = spawnSync("dotnet", [...cliArgs(output, zip), "--json"], { encoding: "utf8", timeout: 15_000 });
       expect(result.error).toBeUndefined();
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("Signals");
@@ -496,22 +482,16 @@ it.skipIf(skipProducer)("rejects a missing required compiled image for folder an
       expect(outcome).not.toHaveProperty("destination");
       await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
     }
-    expect(attempt(cliArgs(archive, true)).status).toBe(1);
+    expect(spawnSync("dotnet", cliArgs(archive, true), { timeout: 15_000 }).status).toBe(1);
     expect(await readFile(archive)).toEqual(priorArchive);
   });
   await verifyGraphicIdentity();
 }, 60_000);
 
 it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in folder and ZIP", async () => {
-  await withCompiledFixture(async ({ root, saved, useScreen, cliArgs, open }) => {
+  await withCompiledFixture(async ({ root, saved, useScreen, cliArgs, run, open }) => {
     const registry = join(root, "registry");
     await useScreen("faceplate-screen.hmi.yml");
-    // Also check the native pairing fallback before any definitions are registered.
-    const direct = join(root, "direct.deifinu");
-    if (rustCli) {
-      run(...cliArgs(direct, true));
-      await expect(stat(registry)).rejects.toMatchObject({ code: "ENOENT" });
-    }
     const inspection = JSON.parse(run("faceplates", "inspect", registry, saved, "--type", "Outer_V_1_0", "--json")) as {
       review: { token: string; diagnostics: unknown[]; definitions: { containedType: string }[] };
     };
@@ -521,33 +501,13 @@ it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in 
     run("faceplates", "register", registry, saved, "--review", inspection.review.token, "--type", "Outer_V_1_0");
     const folderPath = join(root, "faceplates-folder");
     const archivePath = join(root, "faceplates.deifinu");
-    run(...cliArgs(folderPath, false));
-    run(...cliArgs(archivePath, true));
+    run(...cliArgs(folderPath, false).slice(1));
+    run(...cliArgs(archivePath, true).slice(1));
     await rm(registry, { recursive: true });
 
     const folder = await open(folderPath, false, "0.6");
     const archive = await open(archivePath, true, "0.6");
-    const bundles = [folder, archive];
-    if (rustCli) {
-      bundles.push(await open(direct, true, "0.6"));
-      // The two placements share a definition. Moving Pump must only edit its container.
-      const project = join(root, "edited.deifinu");
-      const ops = join(root, "move.json");
-      run("project", "create", project, "--from", folderPath);
-      await write(ops, JSON.stringify({
-        screen: screenPath, operations: [{ op: "moveItemBy", layer: "Main", item: "Pump", dx: -12, dy: 0 }],
-      }));
-      run("edit", "apply", project, "--ops", ops);
-      const edited = await open(project, false, "0.6");
-      const [valve, pump] = folder.screens[0]?.root.children[0]?.children ?? [];
-      expect(pump?.geometry?.x).toBe(264);
-      expect(edited.screens[0]?.root.children[0]?.children).toEqual([
-        valve, { ...pump, properties: { ...pump?.properties, Left: 252 }, geometry: { ...pump?.geometry, x: 252 } },
-      ]);
-      expect(edited.faceplates).toEqual(folder.faceplates);
-      bundles.push(edited);
-    }
-    for (const compiled of bundles) {
+    for (const compiled of [folder, archive]) {
       const instances = compiled.screens[0]?.root.children[0]?.children ?? [];
       expect(instances.map(node => node.name)).toEqual(["Valve", "Pump"]);
       expect(compiled.faceplates.size).toBe(2);
@@ -607,7 +567,7 @@ it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in 
 }, 35_000);
 
 it.skipIf(skipProducer)("keeps distinct interface event signatures for two versions on the same screen", async () => {
-  await withCompiledFixture(async ({ root, saved, useScreen, cliArgs, open }) => {
+  await withCompiledFixture(async ({ root, saved, useScreen, cliArgs, run, open }) => {
     const registry = join(root, "registry");
     await useScreen("faceplate-screen.hmi.yml");
     const source = join(root, "workspace", screenPath);
@@ -619,7 +579,7 @@ it.skipIf(skipProducer)("keeps distinct interface event signatures for two versi
     expect(inspection.review.diagnostics).toEqual([]);
     run("faceplates", "register", registry, saved, "--review", inspection.review.token);
     const output = join(root, "two-versions.deifinu");
-    run(...cliArgs(output, true));
+    run(...cliArgs(output, true).slice(1));
     const compiled = await open(output, true, "0.6");
     const instances = compiled.screens[0]?.root.children[0]?.children ?? [];
     expect(instances).toHaveLength(2);

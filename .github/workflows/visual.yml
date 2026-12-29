@@ -1,8 +1,9 @@
 name: Browser and HMI tests
 
 on:
-  # Temporary Actions budget limit. See CONTRIBUTING.md before a release.
-  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
 
 permissions:
   contents: read

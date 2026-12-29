@@ -62,105 +62,6 @@ flowchart LR
 The Openness worker targets the V21.1 API on .NET Framework 4.8. The app and CLI use .NET 10. Worker isolation
 keeps Siemens assemblies out of the host process and lets the host survive a crash or hang inside Openness.
 
-## Rust library and CLI preview
-
-The [Rust workspace](../rust/README.md) builds a standalone library and a
-separate `deifinu-cli` executable. The Windows package uses the .NET CLI.
-The Windows and web apps continue to run their interactive renderer, editor
-and simulator in React and TypeScript. The two implementations exchange
-portable bundles and retained engineering files. The experimental native
-desktop and its QuickJS script host live on `experimental/rust-native`.
-
-### Capture and storage
-
-- `vci`, `projection` and `registry` turn retained SIMATIC SD sources and selected
-  faceplate definitions into portable bundles. The [RDF reader](../rust/src/rdf/compiled.rs)
-  pairs a single-device folder export with an explicitly confirmed compile.
-  It fingerprints the inputs and rechecks them before publication. List aliases
-  respect excluded graphics. Nested faceplates use exact versioned names and
-  registry pins. Decoded packages pass through the same review and registry
-  lock as directory captures. A review binds the inputs, selection, destination
-  and registry revision.
-- `bundle` validates the portable files against the repository schemas. The
-  [producer contract](../web/test/producerBundle.contract.test.ts) checks that
-  the web loader opens Rust-produced folders and archives. The
-  [editable archive reader](../rust/src/editor/bundle/archive.rs) stages a
-  validated snapshot under the destination parent, reopens it and publishes
-  into a new folder. It preserves the original editing baseline.
-- On Windows x64, `worker` verifies the original worker file set against the
-  embedded lock and communicates over its existing NDJSON protocol. A live
-  [capture](../rust/src/worker/capture.rs) checks the selected process, project,
-  device and software on a fresh attachment. It uses one worker for attachment,
-  whole-device export and confirmed detach. It validates temporary files against
-  the worker manifest and builds the snapshot from those same bytes. A cancelled
-  request cannot install a late capture.
-
-The [Saved matcher](../rust/src/rdf/live.rs) requires a unique software name
-in the worker inventory and compile manifests, an exact project name and an
-overlapping screen name. Software identity comes from the worker because a
-panel VCI path can contain just the station name. Missing or ambiguous matches
-leave a VCI-only capture with a diagnostic. A match establishes identity but
-cannot prove the compile is current. The reader fingerprints the engineering
-file, candidate catalogs and manifests, and selected Saved inputs before
-exporting. Changes detected during export, construction or publication stop
-the operation. Live capture is read-only and still needs verification in TIA
-Portal.
-
-### Editing and review
-
-`editor` and `batch` manage source versions, diagnostics, baseline comparisons,
-recoverable saves and undo. The in-memory `edits` module reads ordered mappings
-with the bounded SIMATIC SD parser, patches source ranges from Tree-sitter and
-reparses the result to check values and order. The JavaScript grammar supports
-reference checks, script refactoring and import comparisons without running
-project code. The [editor contract tests](../web/test/nativeEditor.contract.test.ts)
-compare the item catalogue and representative edit results with the browser editor.
-
-[Registry reviews](../rust/src/registry/review.rs) keep capture contents and
-variant choices separate from [project embedding](../rust/src/editor/embed.rs).
-A clean project can receive a reviewed graph of definitions and graphics with
-pinned identities. Only the embedding path and its checked undo can add or
-remove those files. Ordinary batch edits and recovery records cannot supply
-asset writes. Existing embedded variants stay pinned.
-
-The [structured assignment check](../rust/src/editor/structures.rs) compares
-a pinned faceplate declaration with a unique internal structure on the same
-device. It rejects incomplete or unsupported members. The edit changes the
-retained source assignment without granting permission to write runtime tags.
-
-The CLI's [offline readiness check](../rust/src/editor/readiness.rs) compares
-each screen and four companion files with the recorded baseline and a fresh VCI
-snapshot under the saved project's review lock. It preserves absent files as a
-distinct state. The library's [manual handoff](../rust/src/editor/handoff.rs)
-also checks package identity, captured baselines and tag merge eligibility.
-Publication rechecks both revisions before moving a complete staged folder to
-a new destination. A readback comparison rechecks the plan and all package
-bytes. Neither operation authorizes a TIA write. The Windows desktop retains
-the reviewed import workflow.
-
-The Rust CLI's `edit apply --live` requires a compatible Rust editor session
-on the experimental branch. Its [live link](../rust/src/link.rs) uses an
-authenticated IPv4 loopback connection scoped to one project and session.
-The Windows desktop and .NET CLI use a separate named-pipe protocol.
-The Rust client never falls back to writing files when the live link fails.
-
-### Headless rendering
-
-The Rust `render` command evaluates a screen with the selected device's tags,
-scenario and language without executing project scripts. The renderer evaluates
-[expressions](../rust/src/render/expression.rs) with a bounded grammar and
-typed operands. Unsupported references leave the static property in place.
-The [scene](../rust/src/render/scene.rs) supplies paint order, clipping and
-transforms for PNG export. Each placement has a separate address. Translucent
-containers composite their entire subtree before applying opacity.
-
-The optional [scene model](../rust/src/render/model.rs) supports
-[comparisons with the web viewer](../web/test/nativeScene.ts) across the demo
-screens and scenarios. [Raster comparisons](../rust/tests/browser_snapshots.rs)
-sample flat neighborhoods in four Playwright snapshots and straight strokes and
-arrowheads in a fifth. These checks do not establish matching font metrics,
-antialiasing or behavior in WinCC Unified Runtime.
-
 ## Worker protocol
 
 Host and worker exchange **one JSON object per line** (NDJSON), UTF-8, camelCase, over the worker's stdin and stdout.
@@ -760,8 +661,8 @@ The desktop editor watches the folder and compares the new disk snapshot, the la
 Independent object changes merge when their identities and affected files can be resolved safely. Overlapping
 object edits and ambiguous changes require the user to choose a version, with file-level resolution where needed.
 
-**Windows and web editing.** The WPF app, Deifinu Web and the .NET CLI share the TypeScript editor.
-The .NET CLI hosts it through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and
+**One editing core.** Reading, changing, checking and writing these files is TypeScript code shared by the desktop app,
+Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and
 agent edits are the same operations in one undo history.
 
 **Agents work on files first.** CLI commands take and return JSON. The Windows desktop live link uses a local named

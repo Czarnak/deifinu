@@ -93,9 +93,7 @@ The bundle includes the selected screen packages, resolved faceplate definitions
 
 ## How it works
 
-The [bundle format](schema/README.md) stores screen data and resources as files in a folder or archive. Both apps use a TypeScript and React renderer, tag simulator and editor. The desktop embeds that viewer in a WPF app with WebView2. The desktop and its bundled CLI ship with .NET 10. Only the worker loads TIA Portal Openness.
-
-The [Rust library and CLI preview](rust/README.md) builds separately. It can create bundles, edit retained sources and render screens to PNG without opening a window. The commands above use the CLI included with the Windows app.
+The [bundle format](schema/README.md) stores screen data and resources as files in a folder or archive. Both apps use a TypeScript and React renderer, tag simulator and editor. The desktop embeds that viewer in a WPF app with WebView2. The desktop and CLI ship with .NET 10. Only the worker loads TIA Portal Openness.
 
 For implementation details, see the [architecture guide](docs/architecture.md). The [synthetic example](examples/render-demo.deifinu/) is also available as a folder for local development.
 
