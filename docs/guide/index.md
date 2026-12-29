@@ -201,6 +201,9 @@ Choose **Keep for later** in a script editor and **Project → Script drafts**
 to return to the draft. These in-memory scripts stay outside saves and recovery
 until you apply them. Review source conflicts before checking and applying the
 script. F1 opens API help, F12 follows a reference and Ctrl+. opens diagnostics.
+For a directly imported function, F12 can show the applied definition and a
+read-only preview of a kept draft for the same module. Both retained files
+must still match. Property diagnostics point to mismatched conditional branches.
 
 Use **Project → Project name…** to edit the display name. To enter several
 internal tags, use **Paste from Excel** in the table editor. Review the

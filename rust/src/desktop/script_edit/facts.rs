@@ -19,6 +19,7 @@ pub(super) struct Scope<'a> {
     pub params: Option<&'a str>,
     pub imports: &'a Value,
     pub drafts: Vec<&'a str>,
+    pub kept: Option<(&'a Document, &'a script_drafts::Drafts)>,
 }
 
 impl<'a> Scope<'a> {
@@ -36,6 +37,7 @@ impl<'a> Scope<'a> {
             params: Some(params),
             imports,
             drafts: vec![],
+            kept: None,
         }
     }
 
@@ -55,12 +57,18 @@ impl<'a> Scope<'a> {
             params: None,
             imports: &Value::Null,
             drafts: vec![],
+            kept: None,
         }
     }
 
     pub fn with_drafts(mut self, paths: impl Iterator<Item = &'a str>) -> Self {
         self.drafts = paths.collect();
         self
+    }
+
+    pub fn with_kept(mut self, doc: &'a Document, drafts: &'a script_drafts::Drafts) -> Self {
+        self.kept = Some((doc, drafts));
+        self.with_drafts(drafts.module_paths())
     }
 
     pub fn property(&self) -> bool {
@@ -258,7 +266,15 @@ impl Facts {
                 if let (Some(alias), Some(name)) =
                     (entry["alias"].as_str(), entry["module"].as_str())
                 {
-                    facts.aliases.insert(alias.into(), name.into());
+                    // A conflicting import still shadows globals, but cannot
+                    // identify a module for completion or a draft preview.
+                    let module = facts
+                        .aliases
+                        .entry(alias.into())
+                        .or_insert_with(|| name.into());
+                    if module != name {
+                        module.clear();
+                    }
                 }
             }
         }

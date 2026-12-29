@@ -71,7 +71,7 @@ impl Checker<'_> {
         }
     }
 
-    fn unbound(&self, node: Node<'_>, name: &str) -> bool {
+    pub(super) fn unbound(&self, node: Node<'_>, name: &str) -> bool {
         !self.facts.aliases.contains_key(name)
             && self
                 .analysis
