@@ -77,6 +77,10 @@ npm test
 npm run build            # output: web/dist
 ```
 
+Use `npm run typecheck` to check both web projects with TypeScript 7, installed as `@typescript/native`.
+ESLint and the script editor use TypeScript 6 through the `typescript` package. Both packages provide a
+`tsc` executable, so the script selects the native compiler explicitly.
+
 `npm run build` writes the UI to `web/dist`. The desktop app copies it into its `wwwroot` folder at build time if
 `web/dist/index.html` exists; otherwise the app window shows "UI not built: run npm run build in web/".
 

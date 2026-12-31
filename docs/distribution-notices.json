@@ -419,6 +419,30 @@
       ]
     },
     {
+      "id": "npm/@typescript/native",
+      "name": "@typescript/native",
+      "version": "7.1.2",
+      "origin": "https://github.com/microsoft/TypeScript",
+      "spdx": "Apache-2.0",
+      "ships": [],
+      "contributions": [
+        "build-only-typecheck"
+      ],
+      "npmPackage": "@typescript/native",
+      "texts": [
+        {
+          "kind": "license",
+          "npm": "@typescript/native",
+          "path": "LICENSE"
+        },
+        {
+          "kind": "notice",
+          "npm": "@typescript/native",
+          "path": "NOTICE.txt"
+        }
+      ]
+    },
+    {
       "id": "npm/@vitejs/plugin-react",
       "name": "@vitejs/plugin-react",
       "version": "6.4.0",

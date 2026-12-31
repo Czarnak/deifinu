@@ -16,7 +16,7 @@
   "scripts": {
     "generate": "node scripts/generate.mjs",
     "dev": "npm run generate && vite",
-    "typecheck": "npm run generate && tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "typecheck": "npm run generate && node node_modules/@typescript/native/bin/tsc -p tsconfig.app.json --noEmit && node node_modules/@typescript/native/bin/tsc -p tsconfig.node.json --noEmit",
     "lint": "npm run generate && eslint .",
     "test": "npm run generate && vitest run",
     "test:watch": "npm run generate && vitest",
@@ -53,6 +53,7 @@
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@typescript/native": "npm:typescript@7.1.2",
     "@vitejs/plugin-react": "^6.4.0",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
