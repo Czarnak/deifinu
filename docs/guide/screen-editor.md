@@ -29,6 +29,18 @@ one after a rename or removal. Open the resulting project in the desktop app to 
 The [script editor](scripts.md) keeps each open script in memory until you apply or discard it.
 Use **Script drafts** to review them before saving. Project recovery covers applied changes only.
 
+### Display a screen in a screen window
+
+1. In **Edit**, add a **Screen window** from **Containers** or select one on the canvas.
+2. Choose a **Target screen** at the top of the object inspector, above the tabs. The list shows
+   other screens on the same HMI device. If there are none, choose **New screen**, create one,
+   then return to the original screen and select the window again.
+3. The window shows the selected screen immediately. Use **Undo** to reverse the assignment
+   or **Save** to keep it in your project.
+
+If a dynamic binding controls the window's screen, the inspector shows a message in place of
+the picker.
+
 ### Assign an event to an object
 
 1. In **Edit screens**, select one object on the canvas or in the object list. For a grouped

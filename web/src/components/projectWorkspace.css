@@ -1016,6 +1016,22 @@
     grid-column: 1 / -1;
     max-height: none;
   }
+
+  .project-editor__inspector-top {
+    display: flex;
+  }
+
+  .project-editor__inspector-top .project-editor__inspector-header {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .project-editor__inspector-top .project-screen-target {
+    width: 58%;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 0.6rem;
+  }
 }
 
 /* Embedded inside the viewport-locked Variant B shell */
