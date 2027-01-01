@@ -1,5 +1,5 @@
 import {
-  useImperativeHandle, useMemo, useRef, useState,
+  useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref,
 } from "react";
 import { unionBoxes } from "../editor/workspaceGeometry";
@@ -8,8 +8,9 @@ import { ScreenScene } from "../render/view/ScreenScene";
 import type { ViewNode, ViewScene } from "../render/view/scene";
 import { useWorkspaceViewport } from "./useWorkspaceViewport";
 import { WorkspaceZoom } from "./WorkspaceZoom";
+import { createAutoPan } from "./workspaceAutoPan";
 import {
-  canMoveCanvasItem, canResizeCanvasItem, canvasBounds, canvasItemTarget, canvasOutline, canvasPoint, canvasPointOperation,
+  canDragSelection, canResizeCanvasItem, canvasBounds, canvasItemTarget, canvasOutline, canvasPoint, canvasPointOperation,
   canvasPointPositions, canvasResizeOperation, canvasSelection, canvasSelectionMove, snapCanvasPoint,
   type CanvasEditOperation, type CanvasOutline, type EditorItemTarget,
 } from "./projectCanvasGeometry";
@@ -39,6 +40,9 @@ interface DragStart {
   pointer: number;
   clientX: number;
   clientY: number;
+  origin: RenderPoint;
+  moved: boolean;
+  updateModifier?: (alt: boolean) => void;
 }
 
 type SceneDrag = DragStart & { scene: ViewScene; scale: number } & (
@@ -98,7 +102,7 @@ function readDroppedComponent(dataTransfer: DataTransfer): DroppedComponent | nu
 }
 
 function hasComponentDragType(dataTransfer: DataTransfer): boolean {
-  return dataTransfer.types.includes(COMPONENT_DRAG_MIME) || dataTransfer.types.includes("text/plain");
+  return dataTransfer.types.includes(COMPONENT_DRAG_MIME);
 }
 
 function pointerNode(scene: ViewScene, target: EventTarget): ViewNode | undefined {
@@ -146,10 +150,14 @@ export function ProjectObjectCanvas({
 }: CanvasProps) {
   const language = scene.screen.languages[0] ?? "";
   const drag = useRef<SceneDrag | null>(null);
+  const [autoPan] = useState(createAutoPan);
+  const nativeDrag = useRef(false);
   const [dragOver, setDragOver] = useState(false);
   const [ghost, setGhost] = useState<CanvasPreview | null>(null);
   const { width, height } = scene.screen;
-  const view = useWorkspaceViewport({ width, height, identity: scene.screen.id, busy: () => drag.current !== null });
+  const view = useWorkspaceViewport({
+    width, height, identity: scene.screen.id, busy: () => drag.current !== null || nativeDrag.current,
+  });
   const { viewport, stage, pixels, scale, panProps, panning } = view;
   const nodes = useMemo(() => canvasSelection(scene, selected), [scene, selected]);
   const node = nodes.length === 1 ? nodes[0] : undefined;
@@ -161,6 +169,43 @@ export function ProjectObjectCanvas({
     canvasPoint(selectedOutline, { x: selectedOutline.width, y: selectedOutline.height })
   );
   const gridStep = Number.isSafeInteger(grid) && grid > 0 ? grid : 1;
+
+  useLayoutEffect(() => {
+    const frame = viewport.current;
+    function cancel() {
+      autoPan.stop();
+      const current = drag.current;
+      drag.current = null;
+      nativeDrag.current = false;
+      setDragOver(false);
+      setGhost(null);
+      if (current && frame?.hasPointerCapture?.(current.pointer)) frame.releasePointerCapture(current.pointer);
+    }
+    function dragEnd() {
+      if (nativeDrag.current) cancel();
+    }
+    function duringDrag(event: globalThis.KeyboardEvent) {
+      if (!drag.current) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        cancel();
+      } else if (event.key === "Alt") {
+        drag.current.updateModifier?.(event.altKey);
+      }
+    }
+    window.addEventListener("keydown", duringDrag, true);
+    window.addEventListener("keyup", duringDrag, true);
+    window.addEventListener("dragend", dragEnd, true);
+    window.addEventListener("blur", cancel);
+    return () => {
+      window.removeEventListener("dragend", dragEnd, true);
+      window.removeEventListener("blur", cancel);
+      window.removeEventListener("keydown", duringDrag, true);
+      window.removeEventListener("keyup", duringDrag, true);
+      cancel();
+    };
+  }, [autoPan, viewport, disabled, scene, scale]);
 
   useImperativeHandle(revealRef, () => (items) => {
     const boxes = canvasSelection(scene, items).map((entry) => canvasBounds(scene, entry));
@@ -178,20 +223,29 @@ export function ProjectObjectCanvas({
   }
 
   function handleDragOver(event: DragEvent<HTMLDivElement>): void {
-    if (disabled || !onDropComponent || !hasComponentDragType(event.dataTransfer)) return;
+    if (disabled || drag.current || !onDropComponent || !hasComponentDragType(event.dataTransfer)) return;
     event.preventDefault();
     event.stopPropagation();
     event.dataTransfer.dropEffect = "copy";
+    nativeDrag.current = true;
+    autoPan.track(event.currentTarget, { x: event.clientX, y: event.clientY });
     if (!dragOver) setDragOver(true);
   }
 
+  function stopNativeDrag(): void {
+    if (!nativeDrag.current) return;
+    nativeDrag.current = false;
+    autoPan.stop();
+    setDragOver(false);
+  }
+
   function handleDragLeave(event: DragEvent<HTMLDivElement>): void {
-    if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDragOver(false);
+    if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) stopNativeDrag();
   }
 
   function handleDrop(event: DragEvent<HTMLDivElement>): void {
-    setDragOver(false);
-    if (disabled || !onDropComponent) return;
+    stopNativeDrag();
+    if (disabled || drag.current || !onDropComponent) return;
     const payload = readDroppedComponent(event.dataTransfer);
     if (!payload) return;
     event.preventDefault();
@@ -210,13 +264,17 @@ export function ProjectObjectCanvas({
     if (event.button !== 0 || drag.current) return;
     const element = event.currentTarget;
     element.focus({ preventScroll: true });
-    const start = { pointer: event.pointerId, clientX: event.clientX, clientY: event.clientY };
     if (disabled) return;
     const targetElement = event.target instanceof Element ? event.target : null;
     const surface = pixels.current;
-    if (place && surface && targetElement && stage.current?.contains(targetElement)) {
-      const origin = surface.getBoundingClientRect();
-      placeAt({ x: (event.clientX - origin.left) / scale, y: (event.clientY - origin.top) / scale }, event.altKey);
+    if (!surface) return;
+    const origin = surface.getBoundingClientRect();
+    const start = {
+      pointer: event.pointerId, clientX: event.clientX, clientY: event.clientY, moved: false,
+      origin: { x: (event.clientX - origin.left) / scale, y: (event.clientY - origin.top) / scale },
+    };
+    if (place && targetElement && stage.current?.contains(targetElement)) {
+      placeAt(start.origin, event.altKey);
       return;
     }
     const resize = Boolean(targetElement?.closest("[data-canvas-resize]"));
@@ -239,7 +297,7 @@ export function ProjectObjectCanvas({
       const inSelection = nodes.some(({ id }) => id === picked.id);
       if (!inSelection) select(item);
       const group = inSelection ? nodes : [picked];
-      if (!group.some((candidate) => canMoveCanvasItem(candidate.item))) {
+      if (!canDragSelection(scene, group)) {
         if (inSelection && group.length > 1) select(item);
         return;
       }
@@ -249,11 +307,15 @@ export function ProjectObjectCanvas({
     element.setPointerCapture?.(event.pointerId);
   }
 
-  function draft(event: PointerEvent<HTMLDivElement>, start: SceneDrag): CanvasPreview | null {
-    const dx = event.clientX - start.clientX;
-    const dy = event.clientY - start.clientY;
-    if (disabled || start.scene !== scene || Math.hypot(dx, dy) < 3) return null;
-    const delta = { x: dx / start.scale, y: dy / start.scale };
+  function draft(event: Pick<PointerEvent, "clientX" | "clientY" | "altKey">, start: SceneDrag): CanvasPreview | null {
+    const origin = pixels.current?.getBoundingClientRect();
+    if (!origin || disabled || start.scene !== scene) return null;
+    if (Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) >= 3) start.moved = true;
+    if (!start.moved) return null;
+    const delta = {
+      x: (event.clientX - origin.left) / start.scale - start.origin.x,
+      y: (event.clientY - origin.top) / start.scale - start.origin.y,
+    };
     const gridSize = snap && !event.altKey ? gridStep : null;
     if (start.kind === "move") {
       const moves = canvasSelectionMove(scene, start.nodes, delta, gridSize);
@@ -273,10 +335,19 @@ export function ProjectObjectCanvas({
   function pointerMove(event: PointerEvent<HTMLDivElement>): void {
     const start = drag.current;
     if (!start || start.pointer !== event.pointerId) return;
-    setGhost(draft(event, start));
+    const { clientX, clientY } = event;
+    const latest = { clientX, clientY, altKey: event.altKey };
+    const redraw = () => setGhost(draft(latest, start));
+    start.updateModifier = (alt) => {
+      latest.altKey = alt;
+      redraw();
+    };
+    redraw();
+    if (start.moved) autoPan.track(event.currentTarget, { x: clientX, y: clientY }, redraw);
   }
 
   function endDrag(element: HTMLDivElement, pointer: number): void {
+    autoPan.stop();
     drag.current = null;
     setGhost(null);
     if (element.hasPointerCapture?.(pointer)) element.releasePointerCapture(pointer);
@@ -288,8 +359,7 @@ export function ProjectObjectCanvas({
     const result = draft(event, start);
     endDrag(event.currentTarget, event.pointerId);
     if (result) edit(result.operations);
-    else if (!disabled && start.kind === "move" && start.nodes.length > 1 &&
-      Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) < 3) select(start.picked);
+    else if (!disabled && !start.moved && start.kind === "move" && start.nodes.length > 1) select(start.picked);
   }
 
   function pointerCancel(event: PointerEvent<HTMLDivElement>): void {
@@ -300,7 +370,8 @@ export function ProjectObjectCanvas({
     if (event.target !== event.currentTarget) return;
     if (event.key === "Escape") {
       const active = drag.current;
-      if (active) endDrag(event.currentTarget, active.pointer);
+      if (nativeDrag.current) stopNativeDrag();
+      else if (active) endDrag(event.currentTarget, active.pointer);
       else if (!disabled && place) cancelPlacement();
       else if (!disabled) select(null);
       return;

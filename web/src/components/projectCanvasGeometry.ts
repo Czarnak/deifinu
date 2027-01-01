@@ -7,7 +7,9 @@ import { TagStore } from "../render/bindings/tagStore";
 import { normalizeBundle, type RenderBox, type RenderItem, type RenderPoint } from "../render/normalize";
 import { numberValue, parsePivotPlacement } from "../render/normalize/values";
 import { buildViewScene, prepareBundleTagAliases, viewLayerId, type ViewNode, type ViewScene } from "../render/view/scene";
-import { authoredBounds, canvasArea, constrainedTranslation, limitHandle, registerCanvasWorkspace, resizeFits } from "./canvasConstraints";
+import {
+  authoredBounds, canvasArea, constrainedTranslation, hasMoveGeometry, limitHandle, registerCanvasWorkspace, resizeFits,
+} from "./canvasConstraints";
 
 export interface EditorItemTarget {
   item: string;
@@ -201,6 +203,12 @@ function independentNodes(scene: ViewScene, nodes: readonly ViewNode[]): ViewNod
   const selectedIds = new Set(nodes.map(({ id }) => id));
   // Moving a group also moves its contents. Apply the displacement only once.
   return nodes.filter((node) => !hasAncestor(scene, node, selectedIds));
+}
+
+export function canDragSelection(scene: ViewScene, nodes: readonly ViewNode[]): boolean {
+  const roots = independentNodes(scene, nodes);
+  return roots.length > 0 && roots.every((node) =>
+    canMoveCanvasItem(node.item) && canvasItemTarget(scene, node) && hasMoveGeometry(scene, node));
 }
 
 export function canvasSelectionMove(

@@ -25,6 +25,13 @@ export function canvasArea(scene: ViewScene): Box | null {
   return workspaces.get(scene)?.area ?? null;
 }
 
+export function hasMoveGeometry(scene: ViewScene, node: ViewNode): boolean {
+  const workspace = workspaces.get(scene);
+  if (!workspace?.area) return true;
+  const row = workspace.rows.get(node.item.id);
+  return Boolean(row?.complete && row.bounds);
+}
+
 /** One screen displacement per selection, including protruding children of each group. */
 export function constrainedTranslation(scene: ViewScene, nodes: ViewNode[], desired: RenderPoint): RenderPoint | null {
   const workspace = workspaces.get(scene);
