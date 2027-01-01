@@ -9,7 +9,7 @@ in TIA Portal V21.1.
 1. From the startup menu (or **Menu** at the top left during work), choose **Open project** for
    an editable `.deifinu` folder, **New project** to start with an empty folder, or **New project
    from bundle** to make an editable copy of a retained bundle. You can also open a V21.1 bundle
-   or the built-in example and switch the top-bar mode toggle to **Edit** to work in a draft copy.
+   with retained SIMATIC SD sources or the built-in example and switch to **Edit** for a draft copy.
    Start from a current TIA capture when you need its device, screens, tags or other resources.
 2. Select a screen or choose **New screen**. Widen the window if the editor asks for more room.
    Pick an object type to place on the canvas. Select an object to edit its position, size,
@@ -28,6 +28,58 @@ one after a rename or removal. Open the resulting project in the desktop app to 
 
 The [script editor](scripts.md) keeps each open script in memory until you apply or discard it.
 Use **Script drafts** to review them before saving. Project recovery covers applied changes only.
+
+### Place objects outside the screen
+
+The configured screen occupies the middle of a fixed 3 × 3 workspace. Its top left stays at
+`(0, 0)`. You have one screen width to either side and one screen height above and below.
+For a 1920 × 1080 screen, the outer edges are X = −1920 and 3840, Y = −1080 and 2160.
+The whole object must fit, including rotated corners and group members. Edges can sit flush.
+
+- Use **Center screen** to fit the screen or **Center workspace** to see all nine areas.
+  Roll the wheel over the point you want to zoom around. **100%** restores actual size.
+- Hold `Space` and drag on the canvas or drag with the middle mouse button to pan. During
+  placement from the toolbox, a move, a resize or a point edit, hold the pointer near a
+  viewport edge or corner to pan automatically.
+- Drag a component into the margin. Hold `Alt` to bypass **Snap**. The editor limits the
+  drag at the outer edge. **Components → Place at exact X, Y** accepts negative coordinates
+  and rejects a position that would put any part outside the workspace.
+
+In **Simulate**, the screen edge clips only the part that crosses it. For example, a rectangle
+at Y = 5 with height 476 on a 480 px screen loses its bottom pixel. A fully off-screen object
+can still [monitor a tag while its screen is loaded](scripts.md#inspect-an-off-screen-monitor).
+
+### Review screen boundaries
+
+Open **Screens & Objects** and filter **Objects** by boundary state. Select an item and use
+**Show selected** to bring it into view. Turn on **Boundary overlay** to outline affected
+objects and shade the clipped portion. **Problems & Info → Screen boundaries** groups the
+findings by screen. Use **Show on canvas** there to inspect a particular item.
+
+| State | Meaning | Action |
+| --- | --- | --- |
+| **Clipped** | A warning shows how far the object crosses each screen edge. | Check the visible part or choose **Move inside screen**. |
+| **Off-screen** | An information entry marks an object entirely outside the screen. | Leave an intentional monitor in place or choose **Move inside screen**. |
+| **Outside workspace** | A warning marks an object beyond the outer limit, for example in an older project. | Select it in the list and choose **Move inside workspace**. |
+
+These findings are advisory. In the inspector, check the proposed position and local shift
+before moving. The move preserves size, ignores grid snapping and takes one **Undo** to reverse.
+If Deifinu cannot move the item safely, check for an ambiguous name, a dynamic position,
+incomplete geometry or an object larger than the target area.
+
+### Review adjustments to a new editable copy
+
+Creating an editable copy from a bundle in the desktop app or Deifinu Web moves objects
+beyond the outer limit just far enough to fit. Groups move as units. Objects already inside
+the workspace keep their coordinates, even if they cross the screen edge. If a required move
+cannot be verified, creation stops. Check the named screen and object in the source.
+
+Choose **Review adjustments** and expand **Import adjustments** under **Screen boundaries**.
+Compare the old and new bounds and check for objects that entered the screen or may now overlap.
+This report is available when you create the copy. Reopening an editable folder or ZIP keeps
+the saved positions without running the adjustments again. The original bundle and the project's
+source baseline stay intact. Review the [project diff](screen-editor-cli.md#read-and-edit)
+before a TIA handoff. **Undo** covers later edits only.
 
 ### Display a screen in a screen window
 
@@ -63,8 +115,8 @@ For a faceplate, the event list depends on the [captured type and version](scrip
 | --- | --- |
 | Reach a field or control | `Tab` or `Shift` + `Tab` |
 | Activate a focused control | `Enter` or `Space` |
-| Place an object without a mouse | Choose an object type, then focus **Place on canvas** and press `Enter` to arm it. Press `Enter` again to place it at the canvas center. Use the coordinate form for a specific position. |
-| Cancel armed placement | `Esc` |
+| Place an object without a mouse | Focus a component and press `Enter` to arm it. Press `Enter` again to place it at the screen center. |
+| Cancel armed placement or an active drag | `Esc` |
 | Move the selected object with the canvas focused | Arrow keys for one pixel, or `Shift` + arrow for one grid step |
 | Resize the selected object with the canvas focused | `Ctrl` + arrow |
 

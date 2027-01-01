@@ -20,6 +20,15 @@
 
 ## Dynamizations and rendering
 
+- **Screen boundaries.** Advice uses the authored geometry that Deifinu can resolve. A script or binding
+  can change the visible result during simulation. Missing dimensions or unresolved transforms can prevent
+  a reliable repair. An overlap reported after moving an imported object compares bounding boxes, so the
+  painted shapes may still be separate.
+- **Simulation inspection.** The diagnostic view covers one additional screen on each side. Runtime
+  coordinates can go farther. The outlier list uses authored positions. Deifinu's regression tests
+  cover clipping and off-screen monitoring with synthetic projects. Input and trigger behavior across
+  Unified panels remains unverified.
+
 - **Doubled quotes in string expressions.** In the tested expression, Deifinu matched a tag value of `q"q`, while WinCC left the match inactive.
 - **Dashed borders.** At a border width of 3, the tested rectangle used a dash length of 4 and a gap of 3 in Deifinu. WinCC used a dash length of 9 and a gap of 3. Comparisons at other widths and for other closed shapes and border styles remain open.
 - **Unmatched ranges.** Deifinu uses the configured default when a non-empty range table has no matching row. The WinCC fixture used the same color for that default and the item's static fill, so the observed color could come from either source. WinCC behavior in this case still needs a fixture with distinct colors.

@@ -10,6 +10,10 @@ and editing on the same screen. Use the left activity rail to switch between **C
 **Faceplate registry**, and open **Menu** at the top left at any time to open, save, or switch
 projects without losing your place.
 
+Choose **Center workspace** in **Edit** to [place or find objects outside the screen](screen-editor.md#place-objects-outside-the-screen).
+In **Simulate**, enable **Show outside screen** to [inspect an off-screen monitor](scripts.md#inspect-an-off-screen-monitor)
+while its screen stays loaded.
+
 **Save scenario** keeps values you enter explicitly, including `false` and `0` on device and
 faceplate tags. When a scenario omits a tag, Deifinu restores its start value. A configured
 start or an explicit value can run a tag trigger on load. A tag with only an implicit default

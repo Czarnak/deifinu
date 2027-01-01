@@ -350,6 +350,18 @@ from the export, a binding, a measured TIA Portal default, Siemens documentation
 draws window and faceplate instances recursively with clipping and cycle and depth limits. Saving the render model is
 an explicit debugging action.
 
+The root screen keeps its native dimensions. The editor places that origin one screen width and height
+from the edges of a three-by-three workspace. Pan, zoom and auto-pan change only the viewport transform.
+The simulation's **Show outside screen** option changes overflow and the viewport around the same mounted
+scene. Child screen windows, faceplates and popups retain their own clips. Tag subscriptions and script
+triggers follow the lifetime of their owning scene, including items outside its visible area.
+
+Operator input uses the current rendered geometry. Pointer coordinates must lie inside the root screen
+and each containing viewport before rounding for scripts. Focus uses the visible intersection of the
+control and those frames, including rotated corners. Exterior inspection bypasses operator actions.
+Releasing a press outside still pairs the original Down with an Up. The renderer suppresses a Tap there.
+An input that moves completely outside loses focus and discards any unconfirmed text.
+
 A VCI export leaves out every value equal to its type's default. The measured defaults fill those gaps for screen
 items and screens. They come from the live defaults probe (`hmi.probeDefaults`, CLI `live probe-defaults`), which
 creates one object of each rendered type on a scratch screen in a disposable project, reads every attribute and
@@ -662,8 +674,25 @@ Independent object changes merge when their identities and affected files can be
 object edits and ambiguous changes require the user to choose a version, with file-level resolution where needed.
 
 **One editing core.** Reading, changing, checking and writing these files is TypeScript code shared by the desktop app,
-Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8, with Node.js as the fallback. Mouse, keyboard and
+Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8. Mouse, keyboard and
 agent edits are the same operations in one undo history.
+
+**Screen coordinates.** Source positions stay relative to the owning screen or group. For a screen of
+width W and height H, the editing workspace runs from −W to 2W and −H to 2H. Validation compares the
+final projected footprints after an edit batch, including parent transforms and protruding children.
+Unchanged pre-existing outliers can survive an unrelated edit. Screen boundary findings are cached by
+authored view revision and kept separate from edit validation and runtime overrides.
+
+**Editable project creation.** The shared intake planner translates eligible outliers into the workspace
+and checks the resulting projection. The original source bytes remain the comparison baseline. The new
+working copy contains the changes and starts with an empty undo history. Adjustment reports belong to
+creation only. Opening a viewer, loading an existing project, recovery and rebase skip this normalization.
+
+The browser preserves the original inventory and rebuilds affected working files and views before opening
+the editor. The desktop requests staged intake, reads the versioned screens through the host bridge and
+returns the planned changes to the host. The host verifies the affected sources, checks the inventory and
+publishes the complete project directory in one move. A failed stage cannot publish a partial project.
+The CLI runs the same planner in its V8 host and uses the same native publication checks.
 
 **Agents work on files first.** CLI commands take and return JSON. The Windows desktop live link uses a local named
 pipe scoped to the current user and the open project. It starts disabled and can be paused or disabled from the editor.

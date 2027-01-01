@@ -92,6 +92,35 @@ language's decimal separator. For example, enter `1,24E+3` in German or Polish t
 `1240`. These fields also accept `1.24E+3` with an explicit exponent. Integer tags reject
 exponent input.
 
+### Inspect an off-screen monitor
+
+An object can monitor a tag from [outside the screen](screen-editor.md#place-objects-outside-the-screen).
+Supported bindings and tag triggers stay active while the owning screen instance is loaded.
+Scripts still need approval and must be running in the selected scope.
+
+1. In **Simulate**, choose **Run** and check the script scope. Change the monitored tag
+   with **Show outside screen** off, its default. Check **Trace**, the **Write log** or
+   the value the handler updates.
+2. Enable **Show outside screen** and choose **Center workspace**. Select the monitor to
+   inspect it. Change the tag again. The same instance receives the change. Revealing the
+   workspace preserves tag values, open popups and script approval.
+3. Clear **Show outside screen** to restore the previous zoom and scroll position. Unload
+   the owning screen and change the tag again. That instance's trigger should stop.
+
+The option resets for a new screen or script session. It exposes the surrounding workspace
+of the main screen. Embedded screens, faceplates and popups keep their own clipping.
+Open **Beyond diagnostic workspace** below the view to see authored objects that do
+not fit even at **Center workspace**. The list appears only when there are such objects.
+Opening a read-only bundle leaves their coordinates unchanged.
+Visibility rules still apply. A script can move an object beyond the workspace during Run
+without changing its saved position.
+
+Only the part of a control inside the screen accepts operator clicks and taps. A fully
+off-screen control skips keyboard focus. If a focused input moves entirely outside, it
+loses focus and discards uncommitted input. With the workspace shown, hold `Space` and
+drag over the canvas to pan without pressing a button. Tapping `Space` alone can activate
+a focused HMI button. Use the middle mouse button to pan while editing a text field.
+
 ## Work across global modules
 
 Open **Global scripts**. Select a module or choose **New module**, enter a unique script
