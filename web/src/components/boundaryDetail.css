@@ -1,0 +1,38 @@
+.boundary-marker,
+.boundary-detail {
+  --boundary-color: var(--warn);
+  border-inline-start: 3px solid var(--boundary-color);
+  background: color-mix(in srgb, var(--boundary-color) 9%, var(--surface));
+  color: var(--text);
+}
+
+.boundary-marker[data-severity="info"],
+.boundary-detail[data-severity="info"] {
+  --boundary-color: var(--accent);
+}
+
+.boundary-marker {
+  font-size: 0.72rem;
+  padding: 0.12rem 0.35rem;
+  max-width: 55%;
+  overflow-wrap: anywhere;
+}
+
+.boundary-detail {
+  font-size: 0.8125rem;
+  padding: 0.6rem 0.75rem;
+  margin-bottom: 0.75rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.boundary-detail p {
+  margin: 0.3rem 0;
+}
+
+.boundary-detail__actions {
+  display: flex;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+  margin-top: 0.55rem;
+}

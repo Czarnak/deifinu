@@ -33,7 +33,7 @@ const transformProperties = new Set([
   "Points", "StartAngle", "AngleRange", "RotationAngle", "RotationCenterX", "RotationCenterY", "RotationCenterPlacement",
 ]);
 
-function requireMovable(node: ScreenNode, nested = false): void {
+export function requireMovableNode(node: ScreenNode, nested = false): void {
   if (!supportsItemGeometry(node.objectType) || (nested && node.kind === "group")) {
     throw new Error(`${node.name} has an unsupported object type or group structure.`);
   }
@@ -58,6 +58,10 @@ function requireMovable(node: ScreenNode, nested = false): void {
       }
     }
   }
+}
+
+function requireMovable(node: ScreenNode, nested = false): void {
+  requireMovableNode(node, nested);
   for (const child of node.children) requireMovable(child, true);
 }
 

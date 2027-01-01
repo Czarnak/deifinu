@@ -1,24 +1,41 @@
-import type { ScreenView } from "../generated/types";
+import type { ScreenGeometry, ScreenView } from "../generated/types";
 import { isGeometryInteger, readGeometryNumber } from "../editor/itemGeometryEdits";
 import { screenGeometry } from "../editor/projection/geometry";
+import { workspaceScreen } from "../editor/workspaceFindings";
 import {
   authoredSize, containsBox, fitTranslation, rotatePoint, screenFootprints, unionBoxes, workspaceBounds,
   type Box, type ScreenFootprint,
 } from "../editor/workspaceGeometry";
 import type { RenderItem, RenderPoint } from "../render/normalize";
 import type { ViewNode, ViewScene } from "../render/view/scene";
-import type { CanvasOutline } from "./projectCanvasGeometry";
+import type { CanvasEditOperation, CanvasOutline } from "./projectCanvasGeometry";
 
 const workspaces = new WeakMap<ViewScene, { area: Box | null; rows: Map<string, ScreenFootprint> }>();
 
 export function registerCanvasWorkspace(scene: ViewScene, source: ScreenView): void {
   const size = authoredSize(source);
-  const rows = new Map(screenFootprints(source).map((row) => [row.node.id, row]));
+  const rows = new Map(screenFootprints(workspaceScreen(source)).map((row) => [row.node.id, row]));
   workspaces.set(scene, { area: size && workspaceBounds(size), rows });
 }
 
 export function authoredBounds(scene: ViewScene, node: ViewNode): Box | null {
   return workspaces.get(scene)?.rows.get(node.item.id)?.bounds ?? null;
+}
+
+export function authoredShape(scene: ViewScene, id: string): ScreenGeometry | null {
+  return workspaces.get(scene)?.rows.get(id)?.node.geometry ?? null;
+}
+
+/** The accepted displacement is common to the selection, even with rotated parents. */
+export function movedBounds(scene: ViewScene, nodes: readonly ViewNode[], first: CanvasEditOperation): Box | null {
+  const workspace = workspaces.get(scene);
+  if (!workspace?.area || first.op !== "moveItemBy") return null;
+  const rows = nodes.map(({ item }) => workspace.rows.get(item.id));
+  const reference = rows.find((row) => row?.node.name === first.item && row.layer === first.layer);
+  const bounds = unionBoxes(rows.flatMap((row) => row?.bounds ? [row.bounds] : []));
+  if (!reference || !bounds) return null;
+  const delta = rotatePoint({ x: first.dx, y: first.dy }, reference.movementAngle);
+  return { ...bounds, x: bounds.x + delta.x, y: bounds.y + delta.y };
 }
 
 export function canvasArea(scene: ViewScene): Box | null {
@@ -113,9 +130,7 @@ export function limitHandle<T>(requested: RenderPoint, candidate: (step: RenderP
 
 /** Reproduce the integer vertex scaling and the pivot-corrected outline that
  * will be serialized. A rotated path need not occupy all four box corners. */
-export function resizeFits(scene: ViewScene, item: RenderItem, outline: CanvasOutline): boolean {
-  const area = canvasArea(scene);
-  if (!area) return true;
+export function resizeGeometry(scene: ViewScene, item: RenderItem, outline: CanvasOutline): ScreenGeometry | null {
   const { width, height, angle, x, y } = outline;
   const axis = rotatePoint({ x: 1, y: 0 }, angle);
   const transform = { x, y, cos: axis.x, sin: axis.y };
@@ -128,9 +143,15 @@ export function resizeFits(scene: ViewScene, item: RenderItem, outline: CanvasOu
     range: item.arc.angleRange,
   };
   const ellipse = item.kind === "circle" || item.kind === "ellipse";
-  const shape = screenGeometry({
+  return screenGeometry({
     kind: curve ? (item.kind.endsWith("-segment") ? "polygon" : "arc") : ellipse ? "ellipse" : "box",
     x: 0, y: 0, width, height, points, ...(curve && { sweep: curve }),
   }, transform, scene.screen);
+}
+
+export function resizeFits(scene: ViewScene, item: RenderItem, outline: CanvasOutline): boolean {
+  const area = canvasArea(scene);
+  if (!area) return true;
+  const shape = resizeGeometry(scene, item, outline);
   return !!shape && containsBox(area, shape);
 }

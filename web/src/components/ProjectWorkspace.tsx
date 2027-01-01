@@ -99,6 +99,7 @@ function lostSession(snapshot: ProjectSnapshot, cause: unknown): boolean {
 
 interface OpenProject {
   snapshot: ProjectSnapshot;
+  creationReport?: ProjectSnapshot["workspaceAdjustments"];
   changes: readonly ProjectChange[];
   draftId: string | null;
   preview: ProjectPreview;
@@ -265,7 +266,12 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
   const [book] = useState(() => new ScriptDraftBook());
   const [language] = useState(() => new LanguageSession(book));
-  const [resource, setResource] = useState<{ jump: ResourceJump; back: Location }>();
+  const [resource, setResource] = useState<{ jump: ResourceJump; back?: Location }>();
+  // A boundary jump belongs to this editor visit. Script jumps keep their return location.
+  if (resource && !resource.back && (panel !== "edit" || !editorWide || !project || resource.jump.viewPath !== project.selected ||
+      project.refresh || project.uncertain || project.recovery || project.preview.status !== "ready")) {
+    setResource(undefined);
+  }
   const languageBundle = project?.preview.status === "ready" ? project.preview.bundle : undefined;
   useLayoutEffect(() => language.start(), [language]);
   useLayoutEffect(() => language.update(languageBundle), [language, languageBundle]);
@@ -469,7 +475,9 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
       const rendered = await preview(snapshot);
       const opened: OpenProject = {
         snapshot, changes: [], draftId: null, preview: rendered, recovery: null, selected: null, undo: [],
+        creationReport: snapshot.workspaceAdjustments,
       };
+      setResource(undefined);
       setPanel(initialPanel);
       setLiveLink("off");
       setPromotedFromBundle(fromBundle);
@@ -1034,7 +1042,8 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
   }
 
   const projectName = project?.preview.status === "ready" ? project.preview.bundle.manifest.name : project?.snapshot.name;
-  const hasResourceBack = Boolean(resource && book.get(resource.back.id));
+  const returnLocation = resource?.back;
+  const hasResourceBack = Boolean(returnLocation && book.get(returnLocation.id));
   const hasShell = Boolean(shell);
   const publishShellState = useEffectEvent((state: WorkspaceShellState) => {
     shell?.onStateChange?.(state);
@@ -1074,9 +1083,9 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
       setLiveLink: changeLiveLink,
       openDrafts: () => { setError(""); setDestination("list"); },
       backToScript: () => {
-        if (!resource) return;
-        language.reveal(resource.back);
-        openDocument(resource.back.id);
+        if (!returnLocation) return;
+        language.reveal(returnLocation);
+        openDocument(returnLocation.id);
       },
       openProject: () => open(() => pickNativeProject(transport)),
       createProject: () => open(() => createNativeProject(transport)),
@@ -1148,10 +1157,10 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
             Back to viewer
           </button>
           <h2 id="editor-heading">{project ? projectName : "Screen editor"}</h2>
-          {resource && book.get(resource.back.id) && <button type="button" className="btn-secondary"
+          {returnLocation && hasResourceBack && <button type="button" className="btn-secondary"
             disabled={busy} onClick={() => {
-              language.reveal(resource.back);
-              openDocument(resource.back.id);
+              language.reveal(returnLocation);
+              openDocument(returnLocation.id);
             }}>Back to script</button>}
           {project && dirty && <span className="project-unsaved" role="status">Unsaved changes</span>}
           {project && hasSessions && (
@@ -1298,6 +1307,14 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
             </details>
           )}
           {zipRequired && <p role="status">Download the project ZIP to keep these renames or deletions.</p>}
+          {panel === "edit" && !project.recovery && !project.refresh && !project.uncertain &&
+            !!project.creationReport?.length && (
+              <div className="project-actions project-recovery">
+                <span>Import moved {project.creationReport.length} {project.creationReport.length === 1 ? "object" : "objects"} into the workspace.</span>
+                <button type="button" className="btn-secondary" disabled={blocked}
+                  onClick={() => setPanel("problems")}>Review adjustments</button>
+              </div>
+            )}
           {!project.snapshot.checkFresh && hasSessions && (panel === "edit" || panel === "scripts") && (
             <p className="muted project-snapshot-note">This project is a snapshot. Changes to the original files cannot be detected.</p>
           )}
@@ -1332,7 +1349,13 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
           ) : panel === "problems" && project.preview.status === "ready" && !project.recovery ? (
             <>
               {shell && <BundleSummary bundle={project.preview.bundle} />}
-              <ProjectProblems bundle={project.preview.bundle} />
+              <ProjectProblems bundle={project.preview.bundle} adjustments={project.creationReport}
+                onShowBoundary={blocked || !editorWide ? undefined : (viewPath, item) => {
+                  setExpanded("");
+                  setProject({ ...project, selected: viewPath });
+                  setResource({ jump: { panel: "edit", viewPath, object: item } });
+                  setPanel("edit");
+                }} />
             </>
           ) : panel === "export" && project.preview.status === "ready" && !project.recovery ? (
             <ProjectImportPanel transport={transport} bundle={project.preview.bundle} snapshot={project.snapshot}

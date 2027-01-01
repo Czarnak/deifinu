@@ -2,12 +2,15 @@ import {
   useImperativeHandle, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref,
 } from "react";
-import { unionBoxes } from "../editor/workspaceGeometry";
+import type { WorkspaceFinding } from "../editor/workspaceFindings";
+import { unionBoxes, type Box } from "../editor/workspaceGeometry";
 import type { RenderPoint } from "../render/normalize";
 import { ScreenScene } from "../render/view/ScreenScene";
 import type { ViewNode, ViewScene } from "../render/view/scene";
 import { useWorkspaceViewport } from "./useWorkspaceViewport";
 import { WorkspaceZoom } from "./WorkspaceZoom";
+import { boundaryFeedback, WorkspaceBoundaryOverlay } from "./WorkspaceBoundaryOverlay";
+import { canvasArea, movedBounds, resizeGeometry } from "./canvasConstraints";
 import { createAutoPan } from "./workspaceAutoPan";
 import {
   canDragSelection, canResizeCanvasItem, canvasBounds, canvasItemTarget, canvasOutline, canvasPoint, canvasPointOperation,
@@ -21,8 +24,11 @@ export type { EditorItemTarget } from "./projectCanvasGeometry";
 
 interface CanvasProps {
   scene: ViewScene;
+  findings: readonly WorkspaceFinding[];
+  showBoundaries: boolean;
   revealRef: Ref<(items: readonly EditorItemTarget[]) => boolean>;
   selected: readonly EditorItemTarget[];
+  isAmbiguous?: (item: EditorItemTarget) => boolean;
   select: (target: EditorItemTarget | null, extend?: boolean) => void;
   edit: (operations: readonly CanvasEditOperation[]) => void;
   grid: number;
@@ -55,6 +61,7 @@ type SceneDrag = DragStart & { scene: ViewScene; scale: number } & (
 interface CanvasPreview {
   operations: CanvasEditOperation[];
   outlines: CanvasOutline[];
+  bounds: Box | null;
   positions?: RenderPoint[];
 }
 
@@ -109,7 +116,7 @@ function pointerNode(scene: ViewScene, target: EventTarget): ViewNode | undefine
   let element = target instanceof Element ? target.closest<HTMLElement>("[data-render-item]") : null;
   while (element) {
     const node = scene.byId.get(element.dataset.renderItem ?? "");
-    if (node && canvasItemTarget(scene, node)) return node;
+    if (node?.visible && canvasItemTarget(scene, node)) return node;
     element = element.parentElement?.closest<HTMLElement>("[data-render-item]") ?? null;
   }
   return undefined;
@@ -146,7 +153,7 @@ function PointPreview({ positions, closed, scale }: { positions: readonly Render
 
 export function ProjectObjectCanvas({
   scene, revealRef, selected, select, edit, grid, snap, disabled, editPoints = false, place, onDropComponent, onDelete,
-  cancelPlacement, toolbarSlot,
+  cancelPlacement, toolbarSlot, findings, showBoundaries, isAmbiguous,
 }: CanvasProps) {
   const language = scene.screen.languages[0] ?? "";
   const drag = useRef<SceneDrag | null>(null);
@@ -159,7 +166,10 @@ export function ProjectObjectCanvas({
     width, height, identity: scene.screen.id, busy: () => drag.current !== null || nativeDrag.current,
   });
   const { viewport, stage, pixels, scale, panProps, panning } = view;
-  const nodes = useMemo(() => canvasSelection(scene, selected), [scene, selected]);
+  // The edit protocol targets a layer/name pair. Never resolve a duplicate to the first match.
+  const ambiguous = isAmbiguous && selected.some(isAmbiguous);
+  const nodes = useMemo(() => ambiguous ? [] : canvasSelection(scene, selected), [ambiguous, scene, selected]);
+  const hidden = useMemo(() => nodes.filter((entry) => !entry.visible), [nodes]);
   const node = nodes.length === 1 ? nodes[0] : undefined;
   const outlines = useMemo(() => nodes.flatMap((entry, index) => entry.visible
     ? [{ id: entry.id, reference: index === 0, outline: canvasOutline(scene, entry) }] : []), [scene, nodes]);
@@ -208,6 +218,7 @@ export function ProjectObjectCanvas({
   }, [autoPan, viewport, disabled, scene, scale]);
 
   useImperativeHandle(revealRef, () => (items) => {
+    if (isAmbiguous && items.some(isAmbiguous)) return false;
     const boxes = canvasSelection(scene, items).map((entry) => canvasBounds(scene, entry));
     if (boxes.length !== items.length || boxes.some((box) => !box)) return false;
     const bounds = unionBoxes(boxes.filter((box) => box !== null));
@@ -285,6 +296,10 @@ export function ProjectObjectCanvas({
       if (!event.shiftKey) select(null);
       return;
     }
+    if (isAmbiguous?.(item)) {
+      select(item);
+      return;
+    }
     if (event.shiftKey && !resize && handleIndex === undefined) {
       select(item, true);
       return;
@@ -319,17 +334,24 @@ export function ProjectObjectCanvas({
     const gridSize = snap && !event.altKey ? gridStep : null;
     if (start.kind === "move") {
       const moves = canvasSelectionMove(scene, start.nodes, delta, gridSize);
-      return moves.length ? {
+      return moves[0] ? {
         operations: moves.map(({ operation }) => operation),
         outlines: moves.flatMap(({ outline, visible }) => visible ? [outline] : []),
+        bounds: movedBounds(scene, start.nodes, moves[0].operation),
       } : null;
     }
     if (start.kind === "point") {
       const result = canvasPointOperation(scene, start.node, start.index, delta, gridSize);
-      return result ? { operations: result.operations, outlines: [result.outline], positions: result.positions } : null;
+      return result ? {
+        operations: result.operations, outlines: [result.outline], positions: result.positions,
+        bounds: unionBoxes(result.positions.map(({ x, y }) => ({ x, y, width: 0, height: 0 }))),
+      } : null;
     }
     const result = canvasResizeOperation(scene, start.node, delta, gridSize);
-    return result ? { operations: [result.operation], outlines: [result.outline] } : null;
+    return result ? {
+      operations: [result.operation], outlines: [result.outline],
+      bounds: resizeGeometry(scene, start.node.item, result.outline),
+    } : null;
   }
 
   function pointerMove(event: PointerEvent<HTMLDivElement>): void {
@@ -382,7 +404,7 @@ export function ProjectObjectCanvas({
       placeAt({ x: width / 2, y: height / 2 }, event.altKey);
       return;
     }
-    if ((event.key === "Delete" || event.key === "Backspace") && selected.length > 0 && !place && onDelete) {
+    if ((event.key === "Delete" || event.key === "Backspace") && !ambiguous && selected.length > 0 && !place && onDelete) {
       event.preventDefault();
       onDelete();
       return;
@@ -402,6 +424,8 @@ export function ProjectObjectCanvas({
   }
 
   const activePoints = ghost?.positions ?? points;
+  const feedback = ghost?.bounds && canvasArea(scene) ? boundaryFeedback(ghost.bounds, scene.screen)
+    : hidden.length ? "Dashed outlines mark hidden selections. Their visibility is unchanged." : null;
   return (
     <>
       <div className="project-canvas__toolbar">
@@ -419,8 +443,11 @@ export function ProjectObjectCanvas({
             width, height, left: width * scale, top: height * scale, transform: `scale(${scale})`,
             "--screen-line": `${1 / scale}px`,
           } as CSSProperties}>
-            <ScreenScene scene={scene} language={language} selection={nodes[0]?.id ?? null} selectItem={ignoreNodeClick}
+            <ScreenScene scene={scene} language={language} selection={outlines[0]?.id ?? null} selectItem={ignoreNodeClick}
               exposeRootOverflow />
+            {(hidden.length > 0 || (showBoundaries && findings.length > 0)) && (
+              <WorkspaceBoundaryOverlay scene={scene} findings={showBoundaries ? findings : []} hidden={hidden} scale={scale} />
+            )}
             {outlines.map(({ id, outline, reference }) => (
               <div className="project-canvas__selection" data-reference={reference} key={id}
                 aria-hidden="true" style={outlineStyle(outline, reference ? scale / 2 : scale)} />
@@ -441,7 +468,10 @@ export function ProjectObjectCanvas({
         </div>
       </div>
       <p className="project-canvas__hints muted">
-        {width} × {height} · Drag from toolbox · Space+drag or middle drag to pan · Wheel to zoom · Arrows nudge · Shift+Arrows grid nudge · Ctrl+Z undo · Del delete
+        <span style={feedback ? { visibility: "hidden" } : undefined}>
+          {width} × {height} · Drag from toolbox · Space+drag or middle drag to pan · Wheel to zoom · Arrows nudge · Shift+Arrows grid nudge · Ctrl+Z undo · Del delete
+        </span>
+        {feedback && <span className="project-canvas__boundary-feedback" aria-live="off">{feedback}</span>}
       </p>
     </>
   );
