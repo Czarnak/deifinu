@@ -4,6 +4,10 @@
   isolation: isolate;
 }
 
+.render-screen--workspace {
+  overflow: visible;
+}
+
 .render-item {
   position: absolute;
   box-sizing: border-box;

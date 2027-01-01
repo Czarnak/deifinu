@@ -610,6 +610,8 @@ export interface ScreenSceneProps {
   highlightFallbacks?: boolean;
   stretchEmbeds?: boolean;
   showHidden?: boolean;
+  /** Expose the root scene in an engineering workspace. Embedded screens keep their local clips. */
+  exposeRootOverflow?: boolean;
   onImageIssues?: (issues: readonly ViewIssue[]) => void;
   onImagesSettled?: () => void;
   onWriteTag?: WriteTag | undefined;
@@ -622,6 +624,7 @@ export interface ScreenSceneProps {
 export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
   onImageIssues, onImagesSettled, onWriteTag, onScriptEvent, isScriptFocusTarget, focusRequest, renderScriptBadge,
+  exposeRootOverflow = false,
 }: ScreenSceneProps) {
   const surfaceRef = useScriptSceneEvents(scene, onScriptEvent, isScriptFocusTarget);
   const handledFocus = useRef<ScreenSceneFocusRequest>(undefined);
@@ -680,7 +683,7 @@ export function ScreenScene({
   return (
     <div
       ref={surfaceRef}
-      className="render-screen"
+      className={exposeRootOverflow ? "render-screen render-screen--workspace" : "render-screen"}
       data-render-screen={screen.id}
       style={{ width: screen.width, height: screen.height, backgroundColor: screen.background }}
     >
