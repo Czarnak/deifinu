@@ -696,7 +696,20 @@ export function ScreenScene({
   useLayoutEffect(() => {
     const surface = surfaceRef.current;
     if (!operatorBoundary || !surface) return;
-    return guardOperatorInput(surface, (id) => inspect(id));
+    const removeGuard = guardOperatorInput(surface, (id) => inspect(id));
+    // A desktop pane can stay mounted under a hidden ancestor. Restoring it
+    // does not change the scene, so recheck its controls once it has layout.
+    let collapsed = !surface.offsetWidth || !surface.offsetHeight;
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(() => {
+      const hidden = !surface.offsetWidth || !surface.offsetHeight;
+      if (collapsed && !hidden) syncOperatorFocus(surface);
+      collapsed = hidden;
+    });
+    observer?.observe(surface);
+    return () => {
+      observer?.disconnect();
+      removeGuard();
+    };
   }, [operatorBoundary, surfaceRef]);
   const measuredScene = useRef<ViewScene | null>(null);
   useLayoutEffect(() => {

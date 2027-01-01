@@ -1,3 +1,4 @@
+/* global document */
 import { appendFile, cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,7 @@ const demoFolder = fileURLToPath(new URL("../../examples/script-demo.deifinu/", 
 const button = (page, name) => page.getByRole("button", { name, exact: true });
 const handler = (name) => ({ ObjectType: "HmiScriptEventHandler", Script: "VirtualEventModule." + name });
 
-async function openDemo(page, testInfo) {
+async function openDemo(page, testInfo, hidden = false) {
   const folder = testInfo.outputPath("boundary-input");
   await cp(demoFolder, folder, { recursive: true });
   const path = join(folder, "screens", "Main.json");
@@ -58,6 +59,7 @@ export function RequestFocus() { FocusInput_OnDown(); HMIRuntime.Trace("Focus re
   await page.goto("/");
   await bundleFolderInput(page).setInputFiles(folder);
   await expect(page.getByRole("status").filter({ hasText: "Script runner demo" })).toBeVisible();
+  if (hidden) await page.locator(".screen-inspector__render-frame").evaluate((pane) => { pane.hidden = true; });
   await button(page, "Run").click();
   const prompt = page.getByRole("dialog", { name: "Allow scripts for this bundle?" });
   await button(prompt, "Allow scripts").click();
@@ -172,6 +174,17 @@ test("Space with a focused native switch pans without toggling, and a plain Spac
   await target.focus();
   await page.keyboard.press("Space");
   await expect(target).toHaveAttribute("aria-checked", "true");
+});
+
+test("operator focus recovers when a mounted simulation panel becomes visible", async ({ page }, testInfo) => {
+  const { frame, node } = await openDemo(page, testInfo, true);
+  await expect(frame).toBeHidden();
+  await frame.evaluate((pane) => { pane.hidden = false; });
+  await expect(frame).toBeVisible();
+  await expect(node("hold")).toHaveAttribute("tabindex", "0");
+  await node("hold").focus();
+  await expect(node("hold")).toBeFocused();
+  await expect(node("loop")).not.toHaveAttribute("tabindex", "0");
 });
 
 test("a rotated button outside a corner is unavailable even though its bounding box overlaps", async ({ page }, testInfo) => {
