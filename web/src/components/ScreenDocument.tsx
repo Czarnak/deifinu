@@ -138,6 +138,9 @@ export function ScreenDocument({
   requestedItem?: { id: string } | undefined;
   navigate: (use: TagUse) => void;
 }) {
+  const [outside, setOutside] = useState<{ session: SceneSession; scripts?: ScriptSession | undefined }>();
+  const showOutside = outside?.session === session && outside.scripts === scriptSession;
+  if (outside && !showOutside) setOutside(undefined);
   const [visibilityOverrides, setVisibilityOverrides] = useState<
     ReadonlyMap<string, boolean>
   >(() => new Map());
@@ -1049,6 +1052,8 @@ export function ScreenDocument({
             <RenderViewport
               width={scene.screen.width}
               height={scene.screen.height}
+              showOutside={showOutside}
+              onShowOutsideChange={(show) => setOutside(show ? { session, scripts: scriptSession } : undefined)}
               overlay={wireframe ? wireframeView(true) : null}
               foreground={
                 <ScriptPopupLayer
@@ -1059,6 +1064,7 @@ export function ScreenDocument({
             >
               <ScreenScene
                 scene={scene}
+                exposeRootOverflow={showOutside}
                 language={activeLanguage}
                 selection={selectedPopup ? null : selected.id}
                 selectItem={selectRenderItem}
