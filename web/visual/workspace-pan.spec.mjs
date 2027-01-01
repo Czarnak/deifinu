@@ -1,3 +1,4 @@
+/* global requestAnimationFrame */
 import { expect, test } from "@playwright/test";
 import { openWorkspace } from "./workspace-fixture.mjs";
 
@@ -51,10 +52,12 @@ test("a stationary corner drag pans both axes, reverses and stops on Escape", as
   await page.mouse.down();
   await page.mouse.move(frame.right, frame.bottom);
   await expectDwell(canvas, 1, 1);
-  const preview = await ghost(canvas).boundingBox();
-  // The actual preview stays under the grab point despite scrolling and grid rounding.
-  expect(Math.abs(preview.x + preview.width / 2 - frame.right)).toBeLessThan(7);
-  expect(Math.abs(preview.y + preview.height / 2 - frame.bottom)).toBeLessThan(7);
+  // Scroll is synchronous but the corresponding React preview may commit one frame later.
+  await expect.poll(async () => {
+    const preview = await ghost(canvas).boundingBox();
+    return Math.max(Math.abs(preview.x + preview.width / 2 - frame.right),
+      Math.abs(preview.y + preview.height / 2 - frame.bottom));
+  }, { intervals: [16, 20, 32], timeout: 750 }).toBeLessThan(7);
   await page.mouse.move(frame.left, frame.top);
   await expectDwell(canvas, -1, -1);
   await page.keyboard.press("Tab");
@@ -152,8 +155,10 @@ test("a point handle follows the pointer while the viewport scrolls", async ({ p
   await page.mouse.down();
   await page.mouse.move(frame.right, frame.cy);
   await expectDwell(canvas, 1, 0);
-  const preview = await point.boundingBox();
-  expect(Math.abs(preview.x + preview.width / 2 - frame.right)).toBeLessThan(8);
+  await expect.poll(async () => {
+    const preview = await point.boundingBox();
+    return Math.abs(preview.x + preview.width / 2 - frame.right);
+  }, { intervals: [16, 20, 32], timeout: 750 }).toBeLessThan(8);
   await page.keyboard.press("Escape");
   await page.mouse.up();
   await expectStopped(canvas);

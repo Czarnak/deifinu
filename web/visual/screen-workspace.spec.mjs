@@ -1,3 +1,4 @@
+/* global requestAnimationFrame */
 import { expect, test } from "@playwright/test";
 import { source } from "./script-editing-fixture.mjs";
 import { downloadFiles, openWorkspace } from "./workspace-fixture.mjs";
