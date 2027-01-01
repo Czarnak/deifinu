@@ -528,6 +528,7 @@ public sealed class EditorProjectBridgeTests : IDisposable
     [InlineData("close")]
     [InlineData("open")]
     [InlineData("create")]
+    [InlineData("intake.publish")]
     [InlineData("host close")]
     [InlineData("navigate")]
     [InlineData("restart")]
@@ -589,7 +590,7 @@ public sealed class EditorProjectBridgeTests : IDisposable
         Assert.Equal("live_request_expired", Complete("stale", sessionId).Error?.Code);
         Assert.Equal("live_request_expired", Complete(id, Guid.NewGuid().ToString()).Error?.Code);
         Assert.False(sending.IsCompleted);
-        if (conflict is "open" or "create" or "close")
+        if (conflict is "open" or "create" or "close" or "intake.publish")
         {
             var attempted = Call(host, $"host.editor.{conflict}", conflict == "close" ? new { sessionId } : null);
             Assert.Equal("editor_busy", attempted.Error?.Code);

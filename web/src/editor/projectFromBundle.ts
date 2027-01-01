@@ -1,4 +1,4 @@
-import type { OpenedBundle } from "../bundle";
+import { readBundle, type OpenedBundle } from "../bundle";
 import { isProjectPath, isTransientProjectPath } from "./projectDirectory";
 import { projectEntries, projectVersion, type ProjectFile, type ProjectSnapshot } from "./projectFiles";
 import { planProjectScreenEdits } from "./projectScreenEdits";
@@ -130,5 +130,13 @@ export async function projectFromOpenedBundle(bundle: OpenedBundle): Promise<Pro
     adjustments.push(...plan.adjustments);
   }
   const snapshot = await portableProjectSnapshot([...sources.values()]);
-  return adjustments.length ? { ...snapshot, workspaceAdjustments: adjustments } : snapshot;
+  if (!adjustments.length) return snapshot;
+  // A regenerated view may be larger than its original. Recheck the per-file
+  // and aggregate viewer limits before replacing the inspectable bundle.
+  const opened = await readBundle(projectEntries(snapshot));
+  if (!opened.ok) throw new Error(opened.errors.join("\n"));
+  if ((bundle.graphics && !opened.bundle.graphics) || (bundle.lists && !opened.bundle.lists)) {
+    throw new Error("The adjusted project cannot load the original graphics or lists within the viewer limits.");
+  }
+  return { ...snapshot, workspaceAdjustments: adjustments };
 }

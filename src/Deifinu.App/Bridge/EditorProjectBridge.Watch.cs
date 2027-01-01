@@ -75,6 +75,7 @@ internal sealed partial class EditorProjectBridge
                 var root = candidate.Snapshot.Root;
                 using var transaction = EditorProjectTransaction.Open(root);
                 candidate.Snapshot.RequireImportVersion(root);
+                DiscardIntake();
                 _session = candidate;
                 _refreshCandidate = null;
                 _importTarget = null;
@@ -124,6 +125,7 @@ internal sealed partial class EditorProjectBridge
 
     private void ClearSession()
     {
+        DiscardIntake();
         StopLiveLink();
         _watch?.Dispose();
         _watch = null;

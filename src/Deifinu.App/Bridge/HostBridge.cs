@@ -55,7 +55,7 @@ public sealed partial class HostBridge(
     private readonly Queue<string> _pendingTiaCancellations = new();
     private TiaLiveBridge? _tia;
     private TiaReadinessOperation? _tiaReadiness;
-    private bool _workspaceBusy;
+    private string? _workspaceMethod;
     private bool _editorBatchPending;
     private int _activeHostRequests;
     private int _activeTiaRequests;
@@ -165,6 +165,9 @@ public sealed partial class HostBridge(
     private RpcResponse Dispatch(RpcRequest request, WebDelivery? delivery)
     {
         var changesWorkspace = ChangesWorkspace(request.Method);
+        var intakeRequest = request.Method is EditorProjectBridge.CreateMethod
+            or EditorProjectBridge.ReadIntakeMethod or EditorProjectBridge.PublishIntakeMethod
+            or EditorProjectBridge.CancelIntakeMethod;
         var tiaRequest = request.Method.StartsWith("host.tia.", StringComparison.Ordinal);
         var liveRequest = tiaRequest && request.Method != HostMethods.TiaStatus;
         var protect = request.Method is HostMethods.TiaCompile or EditorProjectBridge.ReviewDirectImportMethod;
@@ -176,9 +179,9 @@ public sealed partial class HostBridge(
         lock (_workspaceGate)
         {
             document = _document;
-            if (_disposed || _closeReserved || delivery is not null &&
+            if (_disposed || _closeReserved || (intakeRequest && _navigation.HasValue) || delivery is not null &&
                 (delivery.Document != _document ||
-                    delivery.Navigating && (protect || request.Method == EditorProjectBridge.SetLiveLinkMethod)))
+                    delivery.Navigating && (protect || intakeRequest || request.Method == EditorProjectBridge.SetLiveLinkMethod)))
             {
                 return RpcResponse.Failure(
                     request.Id,
@@ -230,7 +233,7 @@ public sealed partial class HostBridge(
                     "Wait for the current agent batch to finish."
                 );
             }
-            if (changesWorkspace && _workspaceBusy || protect && _pendingLive is not null)
+            if (changesWorkspace && _workspaceMethod is not null || protect && _pendingLive is not null)
             {
                 return RpcResponse.Failure(
                     request.Id,
@@ -250,7 +253,11 @@ public sealed partial class HostBridge(
             }
             if (changesWorkspace)
             {
-                _workspaceBusy = true;
+                _workspaceMethod = request.Method;
+                // The new session replaces the old one. Keep this document and workspace
+                // reserved until its WebView reply has been posted.
+                if (delivery is not null && request.Method == EditorProjectBridge.PublishIntakeMethod)
+                    delivery.Method = request.Method;
             }
             if (liveRequest)
             {
@@ -259,6 +266,16 @@ public sealed partial class HostBridge(
             else
             {
                 _activeHostRequests++;
+            }
+        }
+
+        void TrackIntake(Guid id)
+        {
+            lock (_workspaceGate)
+            {
+                if (_disposed || _closeReserved || document != _document || _navigation.HasValue)
+                    throw new ProtocolException(ErrorCodes.Cancelled, DesktopText.Get("DesktopHostClosed"));
+                if (delivery is not null) delivery.IntakeId = id;
             }
         }
 
@@ -287,7 +304,7 @@ public sealed partial class HostBridge(
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
                 _ when _editor is not null && EditorProjectBridge.Handles(request.Method) =>
-                    _editor.Handle(request, () => ReserveEditorBatch(document),
+                    _editor.Handle(request, () => ReserveEditorBatch(document), TrackIntake,
                         EditorProjectBridge.IsDirectImportMethod(request.Method) ? Tia : null),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
                 HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
@@ -350,9 +367,9 @@ public sealed partial class HostBridge(
                 {
                     _pendingLive = null;
                 }
-                if (changesWorkspace)
+                if (changesWorkspace && delivery?.PublishingIntake != true)
                 {
-                    _workspaceBusy = false;
+                    _workspaceMethod = null;
                 }
                 if (liveRequest)
                 {
@@ -550,7 +567,7 @@ public sealed partial class HostBridge(
             {
                 return (null, HostRestartBlocker.TiaOperation);
             }
-            if (_activeHostRequests > 0 || _editorBatchPending)
+            if (_activeHostRequests > 0 || _editorBatchPending || _workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
             {
                 return (null, HostRestartBlocker.HostOperation);
             }
@@ -648,6 +665,7 @@ public sealed partial class HostBridge(
                 or HostMethods.TiaDisconnect
                 or EditorProjectBridge.OpenMethod
                 or EditorProjectBridge.CreateMethod
+                or EditorProjectBridge.PublishIntakeMethod
                 or EditorProjectBridge.SaveMethod
                 or EditorProjectBridge.AcceptReloadMethod
                 or EditorProjectBridge.CloseMethod

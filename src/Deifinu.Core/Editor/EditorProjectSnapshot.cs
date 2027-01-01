@@ -35,7 +35,15 @@ internal sealed class EditorProjectSnapshot(
         return Read(file);
     }
 
-    public EditorProjectSnapshot Save(IReadOnlyDictionary<string, byte[]?> pending)
+    public EditorProjectSnapshot Save(IReadOnlyDictionary<string, byte[]?> pending) =>
+        Save(pending, recordHistory: true);
+
+    // The creation baseline already records the original files. The staged
+    // adjustment is not an edit that can be undone through project history.
+    internal EditorProjectSnapshot SaveIntake(IReadOnlyDictionary<string, byte[]?> pending) =>
+        Save(pending, recordHistory: false);
+
+    private EditorProjectSnapshot Save(IReadOnlyDictionary<string, byte[]?> pending, bool recordHistory)
     {
         using var transaction = EditorProjectTransaction.Open(Root);
         CheckSnapshot();
@@ -129,14 +137,15 @@ internal sealed class EditorProjectSnapshot(
             var savedVersions = files
                 .Values.Where(file => !changedPaths.Contains(file.Path))
                 .ToDictionary(file => file.Path, file => file.Version, StringComparer.Ordinal);
-            changes.Add(EditorProjectHistory.Record(project, changes));
+            if (recordHistory)
+                changes.Add(EditorProjectHistory.Record(project, changes));
             transaction.Commit(changes, snapshotVersions: savedVersions);
         }
 
         return new(modified, nextFiles);
     }
 
-    private static EditorProjectSnapshot Capture(EditorProject project) =>
+    internal static EditorProjectSnapshot Capture(EditorProject project) =>
         new(project, CaptureFiles(project));
 
     private static Dictionary<string, EditorProjectSnapshotFile> CaptureFiles(EditorProject project)
@@ -161,7 +170,7 @@ internal sealed class EditorProjectSnapshot(
         CheckSnapshot("reviewing an import");
     }
 
-    private void CheckSnapshot(string operation = "saving")
+    internal void CheckSnapshot(string operation = "saving")
     {
         Dictionary<string, EditorProjectSnapshotFile> current;
         try
@@ -228,6 +237,6 @@ internal sealed class EditorProjectSnapshot(
     private static EditorProjectException Changed(string path) =>
         new("project_changed", $"'{path}' changed on disk. Open the folder again before editing.");
 
-    private static EditorProjectException FileTooLarge(string path) =>
+    internal static EditorProjectException FileTooLarge(string path) =>
         new("editor_file_too_large", $"'{path}' exceeds the 32 MiB editor file limit.");
 }

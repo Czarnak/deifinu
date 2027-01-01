@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Hosting;
 using Deifinu.Core.Vci;
@@ -52,16 +53,17 @@ internal sealed partial class EditorProjectCommands(
             if (kind == CliCommandKind.ProjectCreate)
             {
                 workspaces.RequireExternalOutputPath(options.Path);
-                var created = EditorProject.Create(options.Path, options.From);
+                var adjustments = new List<JsonElement>();
+                var created = CreateProject(options, adjustments);
                 committed = true;
                 return Report(
                     Success,
-                    data: new
-                    {
-                        path = created.Root,
+                    data: new CreationData(
+                        created.Root,
                         created.Name,
-                        screens = created.Screens.Count,
-                    }
+                        created.Screens.Count,
+                        adjustments.Count == 0 ? null : adjustments
+                    )
                 );
             }
 
@@ -610,6 +612,59 @@ internal sealed partial class EditorProjectCommands(
 
             static string DirectoryPart(string path) => path[..(path.LastIndexOf('/') + 1)];
         }
+    }
+
+    private sealed record CreationData(
+        string Path,
+        string Name,
+        int Screens,
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        IReadOnlyList<JsonElement>? WorkspaceAdjustments
+    );
+
+    private sealed record IntakePlan(string? Source, JsonElement[]? Adjustments, string? Error);
+
+    private static EditorProject CreateProject(EditorProjectOptions options, List<JsonElement> adjustments)
+    {
+        if (options.From is null)
+            return EditorProject.Create(options.Path, null);
+
+        using var intake = EditorProject.PrepareIntake(options.Path, options.From);
+        var replacements = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        EditorScriptHost.WithWorkspacePlanner(plan =>
+        {
+            foreach (var screen in intake.Screens)
+            {
+                var path = screen.SourcePath;
+                if (!path.StartsWith(SourcePrefix, StringComparison.Ordinal))
+                    throw new InvalidDataException("A staged screen is missing its source path.");
+                var sourcePath = path[SourcePrefix.Length..];
+                var file = EditorFile.FromBytes(path, intake.Read(path, screen.Version));
+                var request = new { source = file.Text, screen = screen.Name, sourcePath };
+                var response = plan(JsonSerializer.Serialize(request, BridgeJson));
+                var result = JsonSerializer.Deserialize<IntakePlan>(response, BridgeJson);
+                if (result?.Error is { Length: > 0 } error)
+                    throw new EditorProjectException("workspace_intake_failed", error);
+                if (
+                    result?.Adjustments is null
+                    || (result.Adjustments.Length == 0) != (result.Source is null)
+                    || result.Source == file.Text
+                    || result.Adjustments.Any(entry =>
+                        entry.ValueKind != JsonValueKind.Object
+                        || !entry.TryGetProperty("sourcePath", out var source)
+                        || !source.ValueEquals(sourcePath)
+                        || !entry.TryGetProperty("screen", out var name)
+                        || !name.ValueEquals(screen.Name))
+                )
+                    throw new InvalidOperationException($"Invalid workspace adjustment plan for '{sourcePath}'.");
+                if (result.Source is not { } updated)
+                    continue;
+
+                replacements.Add(path, file.WithText(updated, []).Bytes);
+                adjustments.AddRange(result.Adjustments);
+            }
+        });
+        return intake.Publish(replacements);
     }
 
     private int WriteReport(

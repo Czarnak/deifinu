@@ -11,10 +11,22 @@ import {
   type PreparedScreenChange, type ProjectScreenCommand, type ProjectScreenInventory,
 } from "./projectScreenLifecycle";
 import { verifyScreenRequest } from "./verifyScreenImport";
+import { planWorkspaceIntake } from "./workspaceIntake";
 
 export function describeItemTypeJson(type: string): string {
   const item = getItemDescription(type);
   return JSON.stringify(item ? { type, target: catalogueTarget, ...item } : null);
+}
+
+/** Only changed screens need their source text passed back across the V8 boundary. */
+export function planWorkspaceIntakeJson(input: string): string {
+  const { source, screen, sourcePath } = JSON.parse(input) as { source: string; screen: string; sourcePath: string };
+  try {
+    const plan = planWorkspaceIntake(source, screen, sourcePath);
+    return JSON.stringify({ ...(plan.adjustments.length && { source: plan.source }), adjustments: plan.adjustments });
+  } catch (error) {
+    return JSON.stringify({ error: error instanceof Error ? error.message : `Cannot adjust screen ${screen}.` });
+  }
 }
 
 /** Plain JSON bridge for the .NET host. The editing core itself has no host dependencies. */
