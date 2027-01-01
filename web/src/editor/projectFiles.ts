@@ -1,4 +1,5 @@
 import type { BundleEntry } from "../bundle";
+import type { WorkspaceAdjustment } from "./workspaceIntake";
 
 export interface ProjectFile {
   path: string;
@@ -16,6 +17,8 @@ export interface ProjectSnapshot {
   name: string;
   recoveryKey: string;
   nativeSessionId?: string;
+  /** Transient creation report. The saved source and baseline carry the actual changes. */
+  workspaceAdjustments?: readonly WorkspaceAdjustment[];
   files: readonly ProjectFile[];
   save?(changes: readonly ProjectChange[]): Promise<ProjectSnapshot>;
   /** Rescan before a script submission, even when there is no watcher event. */
@@ -62,7 +65,9 @@ export async function projectRecoveryState(project: ProjectSnapshot, recovery: P
   return sameVersions(project, savedVersions) ? "saved" : "conflict";
 }
 
-export function projectEntries(project: ProjectSnapshot, changes: readonly ProjectChange[] = []): BundleEntry[] {
+export function projectEntries(
+  project: ProjectSnapshot | Pick<ProjectSnapshot, "files">, changes: readonly ProjectChange[] = [],
+): BundleEntry[] {
   const files = new Map<string, BundleEntry>();
   const decoder = new TextDecoder();
   for (const file of project.files) {

@@ -1,7 +1,9 @@
 import type { OpenedBundle } from "../bundle";
 import { isProjectPath, isTransientProjectPath } from "./projectDirectory";
-import { projectVersion, type ProjectFile, type ProjectSnapshot } from "./projectFiles";
-import { browserProjectFromEntries } from "./projectStorage";
+import { projectEntries, projectVersion, type ProjectFile, type ProjectSnapshot } from "./projectFiles";
+import { planProjectScreenEdits } from "./projectScreenEdits";
+import { browserProjectFromEntries, portableProjectSnapshot } from "./projectStorage";
+import { planWorkspaceIntake, type WorkspaceAdjustment } from "./workspaceIntake";
 
 const metadataPath = ".editor/project.json";
 const baselinePrefix = ".editor/baseline/";
@@ -9,7 +11,7 @@ const screenSuffix = ".screen.hmi.yml";
 
 /** True when an opened bundle carries retained SIMATIC SD screen sources that can be edited. */
 export function canEditOpenedBundle(bundle: OpenedBundle): boolean {
-  if (bundle.entries.has(metadataPath)) return true;
+  if (bundle.editorProjectEntries || bundle.entries.has(metadataPath)) return true;
   if (bundle.manifest.source.tiaVersion !== "V21.1") return false;
   if (bundle.manifest.contents.sources === undefined) return false;
   return bundle.screens.some((screen) =>
@@ -24,6 +26,7 @@ export async function projectFromOpenedBundle(bundle: OpenedBundle): Promise<Pro
   }
 
   const encoder = new TextEncoder();
+  if (bundle.editorProjectEntries) return browserProjectFromEntries(bundle.editorProjectEntries);
   if (bundle.entries.has(metadataPath)) {
     return browserProjectFromEntries([...bundle.entries.values()]);
   }
@@ -94,14 +97,38 @@ export async function projectFromOpenedBundle(bundle: OpenedBundle): Promise<Pro
     readBytes: () => Promise.resolve(metadataBytes),
   });
 
-  const digestInput = files
-    .map(({ path, version }) => `${path}\t${version}`)
-    .sort()
-    .join("\n");
-  const recoveryKey = `portable:${await projectVersion(encoder.encode(digestInput))}`;
-  return {
-    name: bundle.manifest.name,
-    recoveryKey,
-    files,
-  };
+  // Preflight all original sources before preparing any writes. Reuse the editor
+  // projection path for companions, captured faceplate links and source encoding.
+  const entries = projectEntries({ files });
+  const sources = new Map(files.map((file) => [file.path, file]));
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  const plans = [];
+  for (const [index, screen] of bundle.screens.entries()) {
+    if (!screen.sourcePath.toLowerCase().endsWith(screenSuffix)) continue;
+    const path = "source/" + screen.sourcePath;
+    const viewPath = bundle.manifest.contents.screens[index];
+    const original = sources.get(path);
+    if (!original || !viewPath || !sources.has(viewPath)) throw new Error(`Missing screen pair for ${path}.`);
+    const source = decoder.decode(await original.readBytes());
+    const plan = planWorkspaceIntake(source, screen.name, screen.sourcePath);
+    if (plan.operations.length) plans.push({ screen, viewPath, path, plan });
+  }
+  const adjustments: WorkspaceAdjustment[] = [];
+  for (const { screen, viewPath, path, plan } of plans) {
+    const edits = await planProjectScreenEdits(entries, screen, viewPath, plan.operations, bundle);
+    const revised = edits.find((edit) => edit.path === path)?.bytes;
+    if (!revised || decoder.decode(revised) !== plan.source || edits.length !== 2 ||
+        !edits.some((edit) => edit.path === viewPath && edit.bytes)) {
+      throw new Error(`The workspace adjustment for ${path} did not reproduce the reviewed source and view.`);
+    }
+    for (const { path, bytes } of edits) {
+      if (!bytes) throw new Error(`The workspace adjustment would remove ${path}.`);
+      sources.set(path, {
+        path, version: await projectVersion(bytes), size: bytes.byteLength, readBytes: () => Promise.resolve(bytes),
+      });
+    }
+    adjustments.push(...plan.adjustments);
+  }
+  const snapshot = await portableProjectSnapshot([...sources.values()]);
+  return adjustments.length ? { ...snapshot, workspaceAdjustments: adjustments } : snapshot;
 }
