@@ -1,8 +1,10 @@
 import { useMemo, useState, type DragEvent, type FormEvent, type RefObject } from "react";
 import type { OpenedBundle } from "../bundle";
 import { getItemDescription, itemCatalogue, supportsItemCreation, supportsItemGeometry } from "../editor/catalogue";
-import { projectFaceplateChoices, type CapturedFaceplateChoice } from "../editor/projectFaceplates";
+import { pcRuntimeCreationValues } from "../editor/catalogue/pcRuntimeDefaults";
+import { projectFaceplateChoices, type CapturedFaceplateChoice, type EmbeddedRegistryFaceplateResult } from "../editor/projectFaceplates";
 import type { ScreenEditOperation } from "../editor/screenEdits";
+import { constrainMove, workspaceBounds, type Box, type Size } from "../editor/workspaceGeometry";
 import type { ScreenNode, ScreenView } from "../generated/types";
 import type { RenderPoint } from "../render/normalize";
 import { ItemTypeIcon, PlusIcon, SearchIcon } from "./Icons";
@@ -150,7 +152,48 @@ export function resolveDroppedPlacement(
   return createPlacement(payload.type, objects, layer);
 }
 
-export function placeObject(placement: Placement, point: RenderPoint): ScreenEditOperation {
+type ResolvedPlacement = Pick<Placement, "type" | "name" | "layer"> & {
+  faceplate?: Pick<CapturedFaceplateChoice, "token" | "width" | "height">;
+};
+
+/** New-item footprint relative to its insertion point, before snapping to a workspace edge. */
+function placementBounds({ type, faceplate }: Pick<ResolvedPlacement, "type" | "faceplate">): Box | null {
+  if (faceplate) return { x: 0, y: 0, width: faceplate.width, height: faceplate.height };
+  if (!Object.hasOwn(pcRuntimeCreationValues, type)) return null;
+  const defaults = pcRuntimeCreationValues[type as keyof typeof pcRuntimeCreationValues];
+  if ("Width" in defaults) {
+    // The initial line and polygon points span their full creation dimensions.
+    return { x: 0, y: 0, width: defaults.Width, height: defaults.Height };
+  }
+  if ("Radius" in defaults) {
+    const r = defaults.Radius;
+    return { x: -r, y: -r, width: 2 * r, height: 2 * r };
+  }
+  // The initial elliptical arc sweeps from 270° to 360° around the insertion point.
+  return { x: 0, y: -defaults.RadiusY, width: defaults.RadiusX, height: defaults.RadiusY };
+}
+
+export function constrainPlacement(
+  tool: Pick<ResolvedPlacement, "type" | "faceplate">, point: RenderPoint, size: Size | null,
+): RenderPoint | null {
+  const box = placementBounds(tool);
+  if (!box || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null;
+  const coordinate = (n: number) => Math.max(-coordinateMaximum, Math.min(coordinateMaximum, Math.round(n)));
+  const anchor = { x: coordinate(point.x), y: coordinate(point.y) };
+  return size ? constrainMove(box, workspaceBounds(size), anchor) : anchor;
+}
+
+/** Registry dimensions become available only after resolving the package, before publishing any changes. */
+export function registryPlacement(
+  embedded: EmbeddedRegistryFaceplateResult, name: string, layer: string, point: RenderPoint, size: Size | null,
+): ScreenEditOperation {
+  const tool = { type: "HmiFaceplateContainer", name, layer, faceplate: embedded };
+  const position = constrainPlacement(tool, point, size);
+  if (!position) throw new Error("The faceplate does not fit in the editing workspace.");
+  return placeObject(tool, position);
+}
+
+export function placeObject(placement: ResolvedPlacement, point: RenderPoint): ScreenEditOperation {
   const { type, layer, name, faceplate } = placement;
   const x = Math.round(point.x);
   const y = Math.round(point.y);
@@ -255,7 +298,7 @@ export function ProjectObjectTools({
   registryName?: string | null | undefined;
   onPickRegistry?: (() => void) | undefined;
   searchInputRef?: RefObject<HTMLInputElement | null>;
-  onPlace: (placement: Placement, point: RenderPoint) => void;
+  onPlace: (placement: Placement, point: RenderPoint, exact?: boolean) => void;
   onArm: (placement: Placement) => void;
   onCancel: () => void;
 }) {
@@ -307,7 +350,7 @@ export function ProjectObjectTools({
     const form = new FormData(event.currentTarget);
     const entry = allEntries.find((candidate) => candidate.key === coordKey) ?? allEntries[0];
     if (!entry) return;
-    onPlace(makePlacement(entry), { x: Number(form.get("x")), y: Number(form.get("y")) });
+    onPlace(makePlacement(entry), { x: Number(form.get("x")), y: Number(form.get("y")) }, true);
   }
 
   const exactEntry = allEntries.find((candidate) => candidate.key === coordKey) ?? allEntries[0];

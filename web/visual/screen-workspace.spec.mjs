@@ -1,44 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
-import { archiveFixture, makeFixture, projectName, readArchive, source } from "./script-editing-fixture.mjs";
-
-// The shared synthetic fixture resolves Vite modules from the repository root.
-async function withFixtureRoot(action) {
-  const cwd = process.cwd();
-  try {
-    process.chdir(fileURLToPath(new URL("../../", import.meta.url)));
-    return await action();
-  } finally {
-    process.chdir(cwd);
-  }
-}
-
-async function openWorkspace(page) {
-  const files = await withFixtureRoot(makeFixture);
-  const buffer = await withFixtureRoot(() => archiveFixture(files));
-  await page.goto("/");
-  const [chooser] = await Promise.all([
-    page.waitForEvent("filechooser"),
-    page.getByRole("button", { name: "Open project ZIP", exact: true }).click(),
-  ]);
-  await chooser.setFiles({ name: "Workspace.deifinu.zip", mimeType: "application/zip", buffer });
-  await expect(page.getByRole("region", { name: projectName, exact: true })).toBeVisible();
-  await page.getByRole("tab", { name: "Screens & Objects" }).click();
-  const canvas = page.getByRole("region", { name: "Editable screen canvas" });
-  await canvas.scrollIntoViewIfNeeded();
-  await expect(canvas.locator("[data-render-screen]")).toBeVisible();
-  return { canvas, files };
-}
-
-async function downloadFiles(page) {
-  const [download] = await Promise.all([
-    page.waitForEvent("download"),
-    page.getByRole("button", { name: "Download ZIP", exact: true }).click(),
-  ]);
-  const bytes = await readFile(await download.path());
-  return withFixtureRoot(() => readArchive(bytes));
-}
+import { source } from "./script-editing-fixture.mjs";
+import { downloadFiles, openWorkspace } from "./workspace-fixture.mjs";
 
 // Measure the rendered rectangles rather than duplicating the viewport transform.
 function geometry(canvas) {

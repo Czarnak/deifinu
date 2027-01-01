@@ -36,6 +36,7 @@ import { LanguageSession, type Location } from "../scriptEditing/languageSession
 import { resourceJump, type ResourceJump } from "../scriptEditing/resourceNavigation";
 import { currentSeed, planSubmission } from "../scriptEditing/submission";
 import type { ScreenEditOperation } from "../editor/screenEdits";
+import { authoredSize } from "../editor/workspaceGeometry";
 import { errorMessage } from "../errorMessage";
 import type { ScreenView } from "../generated/types";
 import type { BundleState } from "../store";
@@ -49,7 +50,7 @@ import { ProjectGlobalScripts } from "./ProjectGlobalScripts";
 import { ProjectImportPanel } from "./ProjectImportPanel";
 import { ProjectInternalTags } from "./ProjectInternalTags";
 import { ProjectProblems } from "./ProjectProblems";
-import type { RegistryFaceplateOption } from "./ProjectObjectTools";
+import { registryPlacement, type RegistryFaceplateOption } from "./ProjectObjectTools";
 import { ProjectScreenEditor } from "./ProjectScreenEditor";
 import "./projectWorkspace.css";
 
@@ -1345,22 +1346,10 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
               onSelect={(selected) => setProject({ ...project, selected })}
               onScreenCommand={(command, onDone) => changeScreen(project, command, onDone)}
               onEdit={({ screen, viewPath }, operations, onDone) => editScreen(project, screen, viewPath, operations, onDone)}
-              onPlaceRegistryFaceplate={(target, option, name, layer, point: RenderPoint, onDone) => {
+              onPlaceRegistryFaceplate={(target, option, name, layer, point: RenderPoint, exact, onDone) => {
                 embedAndEditScreen(project, target, option, (embedded) => {
                   const ops: ScreenEditOperation[] = target.screen.root.children.length ? [] : [{ op: "createLayer", index: 0 }];
-                  ops.push({
-                    op: "addItem",
-                    type: "HmiFaceplateContainer",
-                    name,
-                    ...(layer && { layer }),
-                    set: {
-                      Left: Math.round(point.x),
-                      Top: Math.round(point.y),
-                      Width: embedded.width,
-                      Height: embedded.height,
-                      ContainedType: embedded.token,
-                    },
-                  });
+                  ops.push(registryPlacement(embedded, name, layer, point, exact ? null : authoredSize(target.screen)));
                   return ops;
                 }, onDone);
               }}

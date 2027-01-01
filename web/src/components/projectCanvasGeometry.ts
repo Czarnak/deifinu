@@ -1,12 +1,13 @@
 import type { OpenedBundle } from "../bundle";
 import { supportsItemGeometry } from "../editor/catalogue";
 import { isGeometryInteger, readItemPoints, type ItemGeometryOperation } from "../editor/itemGeometryEdits";
-import { rotatePoint as rotate } from "../editor/workspaceGeometry";
+import { containsBox, rotatePoint as rotate, type Box } from "../editor/workspaceGeometry";
 import { createLiveResolver } from "../render/bindings";
 import { TagStore } from "../render/bindings/tagStore";
 import { normalizeBundle, type RenderBox, type RenderItem, type RenderPoint } from "../render/normalize";
 import { numberValue, parsePivotPlacement } from "../render/normalize/values";
 import { buildViewScene, prepareBundleTagAliases, viewLayerId, type ViewNode, type ViewScene } from "../render/view/scene";
+import { authoredBounds, canvasArea, constrainedTranslation, limitHandle, registerCanvasWorkspace, resizeFits } from "./canvasConstraints";
 
 export interface EditorItemTarget {
   item: string;
@@ -55,9 +56,16 @@ export function projectCanvasScene(bundle: OpenedBundle, sourcePath: string): Vi
   for (const layer of screen.layers ?? []) {
     if (!layer.visible) visibility.set(viewLayerId(screen.id, layer.id), false);
   }
-  return buildViewScene(screen, model, bundle.entries, undefined, { mode: "editor", visibility }, {
+  const scene = buildViewScene(screen, model, bundle.entries, undefined, { mode: "editor", visibility }, {
     resolver, scriptsRunning: false,
   });
+  const source = bundle.screens.find((candidate) => candidate.sourcePath === sourcePath);
+  if (source) registerCanvasWorkspace(scene, source);
+  return scene;
+}
+
+export function canvasBounds(scene: ViewScene, node: ViewNode): Box | null {
+  return canvasItemTarget(scene, node) ? authoredBounds(scene, node) : null;
 }
 
 export function canvasItemTarget(scene: ViewScene, node: ViewNode): EditorItemTarget | null {
@@ -94,11 +102,18 @@ export function canvasPoint(frame: Frame, point: RenderPoint): RenderPoint {
   return { x: frame.x + rotated.x, y: frame.y + rotated.y };
 }
 
+function pivotPlacement(item: RenderItem) {
+  const placement = item.effective.RotationCenterPlacement;
+  // Normalized property values already use the renderer's internal enum.
+  return placement === "container" || placement === "normalized" || placement === "center"
+    ? placement : parsePivotPlacement(placement ?? item.raw.RotationCenterPlacement);
+}
+
 function boxFrame(parent: Frame, item: RenderItem, box = item.box): Frame {
   const angle = item.transform?.angle ?? 0;
   let pivot = { x: item.transform?.pivotX ?? 0, y: item.transform?.pivotY ?? 0 };
   if (angle) {
-    const placement = parsePivotPlacement(item.effective.RotationCenterPlacement ?? item.raw.RotationCenterPlacement);
+    const placement = pivotPlacement(item);
     if (placement === "container") {
       pivot = { x: pivot.x + item.box.x - box.x, y: pivot.y + item.box.y - box.y };
     } else {
@@ -151,18 +166,20 @@ function snappedDelta(origin: RenderPoint, delta: RenderPoint, grid: number): Re
 export function canvasMoveOperation(
   scene: ViewScene, node: ViewNode, delta: RenderPoint, snapGrid: number | null,
 ): CanvasTransform | null {
+  return canvasSelectionMove(scene, [node], delta, snapGrid)[0] ?? null;
+}
+
+function moveBy(scene: ViewScene, node: ViewNode, movement: RenderPoint): CanvasTransform | null {
   const target = canvasItemTarget(scene, node);
   if (!target || !canMoveCanvasItem(node.item)) return null;
   const { item } = node;
   const parent = parentFrame(scene, node);
   const box = item.box;
-  const frame = boxFrame(parent, item);
-  const movement = snapGrid ? snappedDelta(frame, delta, snapGrid) : delta;
-  const fixedPivot = parsePivotPlacement(item.effective.RotationCenterPlacement ?? item.raw.RotationCenterPlacement) === "container";
+  const fixedPivot = pivotPlacement(item) === "container";
   const axis = parent.angle + (fixedPivot ? item.transform?.angle ?? 0 : 0);
   const local = rotate(movement, -axis);
-  const dx = Math.round(local.x);
-  const dy = Math.round(local.y);
+  const dx = Math.round(local.x) || 0;
+  const dy = Math.round(local.y) || 0;
   if (!dx && !dy) return null;
   return {
     operation: { op: "moveItemBy", ...target, dx, dy },
@@ -191,11 +208,17 @@ export function canvasSelectionMove(
 ): CanvasTransform[] {
   const reference = nodes[0];
   if (!reference) return [];
-  const movement = snapGrid ? snappedDelta(canvasOutline(scene, reference), delta, snapGrid) : delta;
-  return independentNodes(scene, nodes).flatMap((node) => {
-    const move = canvasMoveOperation(scene, node, movement, null);
-    return move ? [move] : [];
-  });
+  const desired = snapGrid ? snappedDelta(canvasOutline(scene, reference), delta, snapGrid) : delta;
+  const roots = independentNodes(scene, nodes);
+  const movement = constrainedTranslation(scene, roots, desired);
+  if (!movement) return [];
+  const moves: CanvasTransform[] = [];
+  for (const node of roots) {
+    const move = moveBy(scene, node, movement);
+    if (!move) return [];
+    moves.push(move);
+  }
+  return moves;
 }
 
 function alignmentGuides({ x, y, width, height, angle }: CanvasOutline): Record<CanvasAlignment, number> {
@@ -223,7 +246,8 @@ export function canvasAlignmentOperations(
     if (node.id === reference.id || hasAncestor(scene, reference, new Set([node.id]))) return [];
     const offset = guide - alignmentGuides(canvasOutline(scene, node))[alignment];
     const delta = vertical ? { x: 0, y: offset } : { x: offset, y: 0 };
-    const move = canvasMoveOperation(scene, node, delta, null);
+    // Alignment is an exact command. Let final batch validation reject it if it cannot fit.
+    const move = moveBy(scene, node, delta);
     return move ? [move.operation] : [];
   });
 }
@@ -261,19 +285,28 @@ export function canvasResizeOperation(
     : points && !line && !old.height ? 0 : adjustedSize(old.height, local.y, radialStep, points ? 0 : radialStep);
   if (width === old.width && height === old.height || width === 0 && height === 0) return null;
 
-  const size = { ...old, width, height };
-  // When the pivot travels with the box, offset its origin to anchor the opposite corner.
-  const placement = parsePivotPlacement(item.effective.RotationCenterPlacement ?? item.raw.RotationCenterPlacement);
-  const sized = boxFrame(parent, item, size);
-  const correction = placement === "container" ? { x: 0, y: 0 } :
-    rotate({ x: frame.x - sized.x, y: frame.y - sized.y }, -parent.angle);
-  const dx = Math.round(correction.x);
-  const dy = Math.round(correction.y);
-  return {
-    operation: { op: "resizeItem", ...target, width, height, ...(dx && { dx }), ...(dy && { dy }) },
-    outline: outline(parent, item, { ...size, x: size.x + dx, y: size.y + dy }),
-    visible: node.visible,
-  };
+  const placement = pivotPlacement(item);
+  const increments = { x: (width - old.width) / radialStep, y: circle ? 0 : (height - old.height) / radialStep };
+  return limitHandle<CanvasTransform>(increments, (step) => {
+    if (!step.x && !step.y) return null;
+    const w = old.width + step.x * radialStep;
+    const h = circle ? w : old.height + step.y * radialStep;
+    if (!w && !h) return null;
+    const size = { ...old, width: w, height: h };
+    // When the pivot travels with the box, offset its origin to anchor the opposite corner.
+    const sized = boxFrame(parent, item, size);
+    const correction = placement === "container" ? { x: 0, y: 0 } :
+      rotate({ x: frame.x - sized.x, y: frame.y - sized.y }, -parent.angle);
+    const dx = Math.round(correction.x);
+    const dy = Math.round(correction.y);
+    const updated = outline(parent, item, { ...size, x: size.x + dx, y: size.y + dy });
+    if (!resizeFits(scene, item, updated)) return null;
+    return {
+      operation: { op: "resizeItem", ...target, width: w, height: h, ...(dx && { dx }), ...(dy && { dy }) },
+      outline: updated,
+      visible: node.visible,
+    };
+  });
 }
 
 export function canvasSourcePoints(node: ViewNode): RenderPoint[] | null {
@@ -318,30 +351,35 @@ export function canvasPointOperation(
   const handle = canvasPoint(frame, { x: before.x - bounds.x, y: before.y - bounds.y });
   const movement = snapGrid ? snappedDelta(handle, delta, snapGrid) : delta;
   const local = rotate(movement, -frame.angle);
-  const point = { x: before.x + Math.round(local.x), y: before.y + Math.round(local.y) };
-  if ((point.x === before.x && point.y === before.y) || !isGeometryInteger(point.x) || !isGeometryInteger(point.y)) return null;
-  points[index] = point;
-
-  const next = pointBounds(points);
-  const box = {
-    x: item.box.x + next.x - bounds.x, y: item.box.y + next.y - bounds.y,
-    width: next.width, height: next.height,
-  };
-  const operations: CanvasEditOperation[] = [{ op: "setItemPoints", ...target, points }];
-  const placement = parsePivotPlacement(item.effective.RotationCenterPlacement ?? item.raw.RotationCenterPlacement);
-  if (item.transform && placement !== "container") {
-    // Bounds changes can move a relative rotation center. Preserve the screen position of unedited points.
-    const oldOrigin = canvasPoint(frame, { x: -bounds.x, y: -bounds.y });
-    const newOrigin = canvasPoint(boxFrame(parent, item, box), { x: -next.x, y: -next.y });
-    const shift = rotate({ x: oldOrigin.x - newOrigin.x, y: oldOrigin.y - newOrigin.y }, -parent.angle);
-    const dx = Math.round(shift.x);
-    const dy = Math.round(shift.y);
-    if (dx || dy) {
-      operations.push({ op: "moveItemBy", ...target, dx, dy });
-      box.x += dx;
-      box.y += dy;
+  const area = canvasArea(scene);
+  const placement = pivotPlacement(item);
+  return limitHandle<PointTransform>({ x: Math.round(local.x), y: Math.round(local.y) }, (step) => {
+    const point = { x: before.x + step.x, y: before.y + step.y };
+    if ((!step.x && !step.y) || !isGeometryInteger(point.x) || !isGeometryInteger(point.y)) return null;
+    const vertices = points.with(index, point);
+    const next = pointBounds(vertices);
+    if ((!next.width && !next.height) || !isGeometryInteger(next.width) || !isGeometryInteger(next.height)) return null;
+    const box = {
+      x: item.box.x + next.x - bounds.x, y: item.box.y + next.y - bounds.y,
+      width: next.width, height: next.height,
+    };
+    const operations: CanvasEditOperation[] = [{ op: "setItemPoints", ...target, points: vertices }];
+    if (item.transform && placement !== "container") {
+      // Bounds changes can move a relative rotation center. Preserve the screen position of unedited points.
+      const oldOrigin = canvasPoint(frame, { x: -bounds.x, y: -bounds.y });
+      const newOrigin = canvasPoint(boxFrame(parent, item, box), { x: -next.x, y: -next.y });
+      const shift = rotate({ x: oldOrigin.x - newOrigin.x, y: oldOrigin.y - newOrigin.y }, -parent.angle);
+      const dx = Math.round(shift.x);
+      const dy = Math.round(shift.y);
+      if (dx || dy) {
+        operations.push({ op: "moveItemBy", ...target, dx, dy });
+        box.x += dx;
+        box.y += dy;
+      }
     }
-  }
-  const updated = outline(parent, item, box);
-  return { operations, outline: updated, positions: pointPositions(updated, next, points) };
+    const updated = outline(parent, item, box);
+    const positions = pointPositions(updated, next, vertices);
+    if (area && !containsBox(area, pointBounds(positions))) return null;
+    return { operations, outline: updated, positions };
+  });
 }

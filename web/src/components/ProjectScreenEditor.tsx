@@ -10,6 +10,7 @@ import {
 } from "../editor/projectScreenLifecycle";
 import type { ProjectScreenCommand } from "../editor/projectScreens";
 import type { ScreenEditOperation } from "../editor/screenEdits";
+import { authoredSize } from "../editor/workspaceGeometry";
 import type { ScreenView } from "../generated/types";
 import type { RenderPoint } from "../render/normalize";
 import { parseColor } from "../render/normalize/values";
@@ -27,7 +28,7 @@ import { ProjectScriptEditor } from "./ProjectScriptEditor";
 import { ProjectSeriesEditor } from "./ProjectSeriesEditor";
 import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
 import {
-  canArrangeObject, createPlacement, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools,
+  canArrangeObject, constrainPlacement, createPlacement, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools,
   QUICK_INSERT_TYPES, resolveDroppedPlacement, setComponentDragData,
   type DroppedComponent, type EditorObject, type Placement, type RegistryFaceplateOption,
 } from "./ProjectObjectTools";
@@ -57,6 +58,7 @@ interface ScreenEditorProps {
     name: string,
     layer: string,
     point: RenderPoint,
+    exact: boolean,
     onDone?: () => void,
   ) => void) | undefined;
   onSetFaceplateType?: ((
@@ -244,6 +246,7 @@ export function ProjectScreenEditor({
   const [snap, setSnap] = useState(true);
   const [lastJump, setLastJump] = useState<ResourceJump>();
   const destination = useRef<HTMLButtonElement>(null);
+  const reveal = useRef<(items: readonly EditorItemTarget[]) => boolean>(null);
   // Apply the jump once. A later selection or edit stays under the user's control.
   if (resourceJump !== lastJump) {
     setLastJump(resourceJump);
@@ -258,7 +261,12 @@ export function ProjectScreenEditor({
     }
   }
   useEffect(() => {
-    if (resourceJump?.panel === "edit") destination.current?.focus();
+    if (resourceJump?.panel !== "edit") return;
+    destination.current?.focus();
+    const item = resourceJump.object;
+    if (!item || typeof requestAnimationFrame === "undefined") return;
+    const frame = requestAnimationFrame(() => showObjects([item]));
+    return () => cancelAnimationFrame(frame);
   }, [resourceJump]);
   const { screens, target, scene } = useMemo(() => {
     const screens = bundle.screens.flatMap((screen, index): ScreenSelection[] => {
@@ -350,22 +358,34 @@ export function ProjectScreenEditor({
   }
 
   function focusCanvas(): void {
-    canvas.current?.querySelector<HTMLElement>("[data-project-canvas]")?.focus();
+    canvas.current?.querySelector<HTMLElement>("[data-project-canvas]")?.focus({ preventScroll: true });
   }
 
-  function place(placementTool: Placement, point: RenderPoint): void {
+  function showObjects(items: readonly EditorItemTarget[]): void {
+    setArrangeError(reveal.current?.(items) ? "" :
+      "Cannot show this selection. Its bounds are unknown or outside the editing workspace.");
+  }
+
+  function place(placementTool: Placement, point: RenderPoint, exact = false): void {
     if (!target) return;
+    setArrangeError("");
     const onDone = () => {
       setPlacement(null);
       selectObject({ item: placementTool.name, layer: placementTool.layer || "Layer_0" });
       focusCanvas();
     };
     if (placementTool.registryFaceplate && onPlaceRegistryFaceplate) {
-      onPlaceRegistryFaceplate(target, placementTool.registryFaceplate, placementTool.name, placementTool.layer, point, onDone);
+      onPlaceRegistryFaceplate(target, placementTool.registryFaceplate, placementTool.name, placementTool.layer, point, exact, onDone);
       return;
     }
     const operations: ScreenEditOperation[] = target.screen.root.children.length ? [] : [{ op: "createLayer", index: 0 }];
-    operations.push(placeObject(placementTool, point));
+    // Let batch validation reject exact requests without substituting a different anchor.
+    const position = exact ? point : constrainPlacement(placementTool, point, authoredSize(target.screen));
+    if (!position) {
+      setArrangeError("The object does not fit in the editing workspace.");
+      return;
+    }
+    operations.push(placeObject(placementTool, position));
     onEdit(target, operations, onDone);
   }
 
@@ -623,6 +643,7 @@ export function ProjectScreenEditor({
                         ref={resourceJump?.panel === "edit" && resourceJump.viewPath === target?.viewPath &&
                           resourceJump.object && sameItem(resourceJump.object, item) ? destination : undefined}
                         title={`${item.layer} · ${node.objectType}`}
+                        onDoubleClick={() => { selectObject(item); showObjects([item]); focusCanvas(); }}
                         onClick={(event) => { selectObject(item, event.shiftKey); focusCanvas(); }}>
                         <ItemTypeIcon type={node.objectType} size={14} className="project-editor__object-icon" />
                         <span className="project-editor__item-name">{item.item}</span>
@@ -691,6 +712,7 @@ export function ProjectScreenEditor({
             <ProjectObjectCanvas
               key={target.viewPath}
               scene={scene}
+              revealRef={reveal}
               selected={selectedItems}
               select={selectObject}
               edit={(operations) => onEdit(target, operations)}
@@ -704,6 +726,10 @@ export function ProjectScreenEditor({
               editPoints={Boolean(pointEditing)}
               toolbarSlot={(
                 <>
+                  <button type="button" className="btn-secondary" disabled={!selectedItems.length}
+                    onClick={() => { showObjects(selectedItems); focusCanvas(); }}>
+                    Show selected
+                  </button>
                   <label className="project-editor__toolbar-check">
                     <input type="checkbox" checked={snap} onChange={(event) => setSnap(event.currentTarget.checked)} />
                     Snap

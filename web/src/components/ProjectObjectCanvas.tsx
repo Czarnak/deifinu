@@ -1,14 +1,15 @@
 import {
-  useMemo, useRef, useState,
-  type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode,
+  useImperativeHandle, useMemo, useRef, useState,
+  type CSSProperties, type DragEvent, type KeyboardEvent, type PointerEvent, type ReactNode, type Ref,
 } from "react";
+import { unionBoxes } from "../editor/workspaceGeometry";
 import type { RenderPoint } from "../render/normalize";
 import { ScreenScene } from "../render/view/ScreenScene";
 import type { ViewNode, ViewScene } from "../render/view/scene";
 import { useWorkspaceViewport } from "./useWorkspaceViewport";
 import { WorkspaceZoom } from "./WorkspaceZoom";
 import {
-  canMoveCanvasItem, canResizeCanvasItem, canvasItemTarget, canvasOutline, canvasPoint, canvasPointOperation,
+  canMoveCanvasItem, canResizeCanvasItem, canvasBounds, canvasItemTarget, canvasOutline, canvasPoint, canvasPointOperation,
   canvasPointPositions, canvasResizeOperation, canvasSelection, canvasSelectionMove, snapCanvasPoint,
   type CanvasEditOperation, type CanvasOutline, type EditorItemTarget,
 } from "./projectCanvasGeometry";
@@ -19,6 +20,7 @@ export type { EditorItemTarget } from "./projectCanvasGeometry";
 
 interface CanvasProps {
   scene: ViewScene;
+  revealRef: Ref<(items: readonly EditorItemTarget[]) => boolean>;
   selected: readonly EditorItemTarget[];
   select: (target: EditorItemTarget | null, extend?: boolean) => void;
   edit: (operations: readonly CanvasEditOperation[]) => void;
@@ -139,7 +141,8 @@ function PointPreview({ positions, closed, scale }: { positions: readonly Render
 }
 
 export function ProjectObjectCanvas({
-  scene, selected, select, edit, grid, snap, disabled, editPoints = false, place, onDropComponent, onDelete, cancelPlacement, toolbarSlot,
+  scene, revealRef, selected, select, edit, grid, snap, disabled, editPoints = false, place, onDropComponent, onDelete,
+  cancelPlacement, toolbarSlot,
 }: CanvasProps) {
   const language = scene.screen.languages[0] ?? "";
   const drag = useRef<SceneDrag | null>(null);
@@ -159,14 +162,19 @@ export function ProjectObjectCanvas({
   );
   const gridStep = Number.isSafeInteger(grid) && grid > 0 ? grid : 1;
 
+  useImperativeHandle(revealRef, () => (items) => {
+    const boxes = canvasSelection(scene, items).map((entry) => canvasBounds(scene, entry));
+    if (boxes.length !== items.length || boxes.some((box) => !box)) return false;
+    const bounds = unionBoxes(boxes.filter((box) => box !== null));
+    return !!bounds && view.reveal(bounds);
+  });
 
-  function clampSnapped(position: RenderPoint, altKey: boolean): RenderPoint {
-    const point = snapCanvasPoint(position, snap && !altKey ? gridStep : 1);
-    return { x: Math.max(0, Math.min(width - 1, point.x)), y: Math.max(0, Math.min(height - 1, point.y)) };
+  function snapped(position: RenderPoint, altKey: boolean): RenderPoint {
+    return snapCanvasPoint(position, snap && !altKey ? gridStep : 1);
   }
 
   function placeAt(position: RenderPoint, altKey: boolean): void {
-    place?.(clampSnapped(position, altKey));
+    place?.(snapped(position, altKey));
   }
 
   function handleDragOver(event: DragEvent<HTMLDivElement>): void {
@@ -195,7 +203,7 @@ export function ProjectObjectCanvas({
       x: (event.clientX - origin.left) / scale,
       y: (event.clientY - origin.top) / scale,
     };
-    onDropComponent(payload, clampSnapped(raw, event.altKey));
+    onDropComponent(payload, snapped(raw, event.altKey));
   }
 
   function pointerDown(event: PointerEvent<HTMLDivElement>): void {
@@ -206,7 +214,7 @@ export function ProjectObjectCanvas({
     if (disabled) return;
     const targetElement = event.target instanceof Element ? event.target : null;
     const surface = pixels.current;
-    if (place && targetElement && surface?.contains(targetElement)) {
+    if (place && surface && targetElement && stage.current?.contains(targetElement)) {
       const origin = surface.getBoundingClientRect();
       placeAt({ x: (event.clientX - origin.left) / scale, y: (event.clientY - origin.top) / scale }, event.altKey);
       return;
