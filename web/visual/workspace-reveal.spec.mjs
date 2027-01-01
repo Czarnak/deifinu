@@ -1,3 +1,4 @@
+/* global document, Image */
 import { appendFile, cp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -6,7 +7,7 @@ import { bundleFolderInput } from "./workspace.mjs";
 
 const demoFolder = fileURLToPath(new URL("../../examples/script-demo.deifinu/", import.meta.url));
 
-async function openDemo(page, testInfo) {
+async function openDemo(page, testInfo, { outliers = false } = {}) {
   const folder = testInfo.outputPath("workspace-demo");
   await cp(demoFolder, folder, { recursive: true });
   const mainPath = join(folder, "screens", "Main.json");
@@ -33,6 +34,33 @@ async function openDemo(page, testInfo) {
     properties: { Left: 1241, Top: 118, Width: 40, Height: 24, BorderWidth: 0, BackColor: "#ff00ff" },
   });
 
+  if (outliers) {
+    Object.assign(screen.root.properties, { Width: screen.width, Height: screen.height });
+    // The native wireframe samples miss the actual right edge (2561) by more than one pixel.
+    const points = Array.from({ length: 46 }, (_, index) => {
+      const angle = (4 + 8 * index) * Math.PI / 180;
+      return { x: 2061 + 500 * Math.cos(angle), y: 300 + 500 * Math.sin(angle) };
+    });
+    const xs = points.map(({ x }) => x), ys = points.map(({ y }) => y);
+    const x = Math.min(...xs), y = Math.min(...ys);
+    screen.root.children.push({
+      id: "circle", name: "Rotated circle", kind: "item", objectType: "HmiCircle", visible: true,
+      faceplateType: null, children: [],
+      properties: { CenterX: 2061, CenterY: 300, Radius: 500, RotationAngle: 4 },
+      geometry: { kind: "polygon", x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y, points },
+    });
+    const box = (id, name, x) => ({
+      id, name, kind: "item", objectType: "HmiRectangle", visible: true,
+      faceplateType: null, children: [],
+      geometry: { kind: "box", x, y: 216, width: 40, height: 24, points: null },
+      properties: { Left: x, Top: 216, Width: 40, Height: 24 },
+    });
+    screen.root.children.push(box("distant", "Distant object", 3000), {
+      id: "aux", name: "Auxiliary", kind: "layer", objectType: "HmiLayerPart", visible: true,
+      faceplateType: null, geometry: null, properties: {},
+      children: [box("partial", "One pixel beyond", -1281), box("exact", "Exact fit", -1280)],
+    });
+  }
   const events = screen.root.properties.EventHandlers;
   events.Loaded.Script = "VirtualEventModule.LoadMain";
   events.Unloaded = { ObjectType: "HmiScriptEventHandler", Script: "VirtualEventModule.UnloadMain" };
@@ -81,6 +109,29 @@ async function paintedWidth(page, screenshot) {
     return widest;
   }, screenshot.toString("base64"));
 }
+
+test("diagnostic reveal lists original positions beyond the workspace without relocating them @smoke", async ({ page }, testInfo) => {
+  const { frame, reveal } = await openDemo(page, testInfo, { outliers: true });
+  const summary = page.locator("summary").filter({ hasText: "Beyond diagnostic workspace" });
+  await expect(summary).toHaveCount(0);
+  await reveal.check();
+  await expect(summary).toHaveText("Beyond diagnostic workspace (3)");
+  await summary.click();
+  const report = summary.locator("..");
+  await expect(report).toContainText(/cannot be fully revealed/i);
+  const rows = report.getByRole("listitem");
+  await expect(rows).toHaveCount(3);
+  await expect(rows.filter({ hasText: "Rotated circle" })).toHaveCount(1);
+  await expect(rows.filter({ hasText: "Distant object" })).toContainText("3000");
+  await expect(rows.filter({ hasText: "Auxiliary" })).toContainText(/One pixel beyond.*-1281/);
+  await page.getByRole("button", { name: "Center workspace", exact: true }).click();
+  const distant = frame.locator('[data-render-item="distant"]');
+  await expect(distant).not.toBeInViewport();
+  expect(await relativeOrigin(distant)).toEqual([3000, 216]);
+  await reveal.uncheck();
+  await expect(summary).toHaveCount(0);
+  expect(await relativeOrigin(distant)).toEqual([3000, 216]);
+});
 
 test("reveal paints the one-unit overhang and restores the normal view @smoke", async ({ page }, testInfo) => {
   const { frame, reveal, monitor } = await openDemo(page, testInfo);
