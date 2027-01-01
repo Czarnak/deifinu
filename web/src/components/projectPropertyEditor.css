@@ -1,3 +1,22 @@
+.project-screen-target {
+  display: grid;
+  gap: 0.35rem;
+  padding: 0.55rem 0.7rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--accent-soft);
+  font-size: 0.8125rem;
+}
+
+.project-screen-target strong {
+  color: var(--accent-text);
+}
+
+.project-screen-target select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
 .project-properties {
   margin-block: 0.5rem;
 }

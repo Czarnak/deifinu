@@ -22,7 +22,7 @@ import { ProjectArrangeTools } from "./ProjectArrangeTools";
 import { ProjectBindingEditor } from "./ProjectBindingEditor";
 import { ProjectFaceplateEditor } from "./ProjectFaceplateEditor";
 import { ProjectItemPoints } from "./ProjectItemPoints";
-import { ProjectPropertyEditor } from "./ProjectPropertyEditor";
+import { ProjectPropertyEditor, ScreenWindowTarget } from "./ProjectPropertyEditor";
 import { ProjectScriptEditor } from "./ProjectScriptEditor";
 import { ProjectSeriesEditor } from "./ProjectSeriesEditor";
 import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
@@ -790,49 +790,53 @@ export function ProjectScreenEditor({
             </div>
           ) : (
             <>
-              <div className="project-editor__inspector-header">
-                <span className="project-editor__inspector-icon" aria-hidden="true">
-                  {object ? <ItemTypeIcon type={object.node.objectType} size={17} /> : <LayersIcon size={16} />}
-                </span>
-                <div className="project-editor__inspector-title">
-                  <h3 id="project-screen-settings">
-                    {object ? object.node.name : `${selectedObjects.length} objects selected`}
-                  </h3>
-                  <p className="muted project-editor__inspector-sub">
-                    {object ? `${object.target.layer} · ${getItemDescription(object.node.objectType)?.label ?? object.node.objectType}` : "Multi-selection"}
-                  </p>
-                </div>
-                {object && (
+              <div className="project-editor__inspector-top">
+                <div className="project-editor__inspector-header">
+                  <span className="project-editor__inspector-icon" aria-hidden="true">
+                    {object ? <ItemTypeIcon type={object.node.objectType} size={17} /> : <LayersIcon size={16} />}
+                  </span>
+                  <div className="project-editor__inspector-title">
+                    <h3 id="project-screen-settings">
+                      {object ? object.node.name : `${selectedObjects.length} objects selected`}
+                    </h3>
+                    <p className="muted project-editor__inspector-sub">
+                      {object ? `${object.target.layer} · ${getItemDescription(object.node.objectType)?.label ?? object.node.objectType}` : "Multi-selection"}
+                    </p>
+                  </div>
+                  {object && (
+                    <button
+                      type="button"
+                      className="btn-ghost btn-icon"
+                      aria-label="Rename object"
+                      title="Rename object"
+                      disabled={disabled}
+                      onClick={() => setRenamingObject((current) => !current)}
+                    >
+                      <EditIcon size={15} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-danger btn-icon"
+                    aria-label="Delete selected"
+                    title="Delete selected (Delete)"
+                    disabled={disabled}
+                    onClick={deleteSelected}
+                  >
+                    <TrashIcon size={15} />
+                  </button>
                   <button
                     type="button"
                     className="btn-ghost btn-icon"
-                    aria-label="Rename object"
-                    title="Rename object"
-                    disabled={disabled}
-                    onClick={() => setRenamingObject((current) => !current)}
+                    aria-label="Screen settings"
+                    title="Deselect and show screen settings"
+                    onClick={() => selectObject(null)}
                   >
-                    <EditIcon size={15} />
+                    <SettingsIcon size={15} />
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="btn-danger btn-icon"
-                  aria-label="Delete selected"
-                  title="Delete selected (Delete)"
-                  disabled={disabled}
-                  onClick={deleteSelected}
-                >
-                  <TrashIcon size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="btn-ghost btn-icon"
-                  aria-label="Screen settings"
-                  title="Deselect and show screen settings"
-                  onClick={() => selectObject(null)}
-                >
-                  <SettingsIcon size={15} />
-                </button>
+                </div>
+                <ScreenWindowTarget bundle={bundle} screen={target.screen} selected={selectedObjects} disabled={disabled}
+                  onCreate={() => setForm("create")} onEdit={(operations) => onEdit(target, operations)} />
               </div>
               {renamingObject && object && (
                 <form
@@ -928,7 +932,7 @@ export function ProjectScreenEditor({
                         }}
                       />
                     )}
-                    <ProjectPropertyEditor bundle={bundle} screen={target.screen} selected={selectedObjects} disabled={disabled}
+                    <ProjectPropertyEditor bundle={bundle} selected={selectedObjects} disabled={disabled}
                       onEdit={(operations) => onEdit(target, operations)} />
                     <ProjectTextFontEditor bundle={bundle} screen={target.screen} selected={selectedObjects} disabled={disabled}
                       onEdit={(operations) => onEdit(target, operations)} />

@@ -3,10 +3,9 @@
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import { readBundle, type BundleEntry } from "../src/bundle";
+import { readBundle, type BundleEntry, type OpenedBundle } from "../src/bundle";
 import { ProjectArrangeTools } from "../src/components/ProjectArrangeTools";
 import { ProjectObjectTools, resolveDroppedPlacement, type RegistryFaceplateOption } from "../src/components/ProjectObjectTools";
-import { ProjectPropertyEditor } from "../src/components/ProjectPropertyEditor";
 import { ProjectScreenEditor } from "../src/components/ProjectScreenEditor";
 import { planEmbedRegistryFaceplate } from "../src/editor/projectFaceplates";
 import { planProjectScreenEdits } from "../src/editor/projectScreenEdits";
@@ -244,47 +243,117 @@ describe("editor delete and rename UI", () => {
 });
 
 describe("HmiScreenWindow target Screen picker", () => {
-  it("lists same-device screens excluding self and emits setTypedProperty for Screen", async () => {
+  async function renderInspector(prepare?: (bundle: OpenedBundle) => void) {
     const { entries, views } = makeProjectEntries();
     const loaded = await readBundle(entries);
-    expect(loaded.ok).toBe(true);
-    if (!loaded.ok) return;
-
-    const mainScreen = views[0]!.screen;
-    const winNode = mainScreen.root.children[0]!.children.find(({ name }) => name === "Win")!;
+    if (!loaded.ok) throw new Error("Failed to load screen window fixture");
+    prepare?.(loaded.bundle);
     const emitted: ScreenEditOperation[][] = [];
     const container = document.body.appendChild(document.createElement("div"));
     const root = createRoot(container);
+    const render = (disabled: boolean) => flushSync(() => root.render(
+      <ProjectScreenEditor
+        bundle={loaded.bundle}
+        draftViews={new Set()}
+        selected={views[0]!.viewPath}
+        disabled={disabled}
+        onSelect={vi.fn()}
+        onScreenCommand={vi.fn()}
+        onEdit={(_target, ops) => emitted.push([...ops])}
+        onPreviewSeries={vi.fn(() => Promise.resolve([]))}
+      />,
+    ));
+    render(false);
+    flushSync(() => container.querySelector<HTMLButtonElement>("#left-tab-layers")!.click());
+    const selectObject = (name: string, extend = false) => flushSync(() =>
+      [...container.querySelectorAll<HTMLButtonElement>("#left-panel-layers button")]
+        .find((btn) => btn.textContent?.includes(name))!
+        .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: extend })));
+    selectObject("Win");
+    const inspector = container.querySelector<HTMLElement>(".project-editor__inspector")!;
+    return { container, inspector, emitted, render, selectObject, dispose: () => { root.unmount(); container.remove(); } };
+  }
+
+  it("keeps the target above the tabs and applies a same-device screen immediately", async () => {
+    const { inspector, emitted, render, selectObject, dispose } = await renderInspector();
     try {
-      flushSync(() => root.render(
-        <ProjectPropertyEditor
-          bundle={loaded.bundle}
-          screen={mainScreen}
-          selected={[{ target: { item: "Win", layer: "Layer_0" }, node: winNode, depth: 0, parent: mainScreen.root.children[0]!.id }]}
-          disabled={false}
-          onEdit={(ops) => emitted.push([...ops])}
-        />,
-      ));
+      const select = [...inspector.querySelectorAll("label")]
+        .find((label) => label.textContent?.includes("Target screen"))?.querySelector("select");
+      if (!select) throw new Error("Missing target screen selector");
+      expect(select.compareDocumentPosition(inspector.querySelector('[role="tablist"]')!))
+        .toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+      expect(select.closest("details, .project-editor__inspector-scroll")).toBeNull();
+      expect(select.selectedOptions[0]!.text).toBe("Choose a screen");
+      expect([...select.options].map((opt) => opt.value)).toEqual(["", "Detail"]);
+      expect(inspector.querySelector('[aria-label="Apply Screen"]')).toBeNull();
 
-      const details = container.querySelector("details.project-properties") as HTMLDetailsElement;
-      expect(details.open).toBe(true);
-      const select = [...container.querySelectorAll("label")]
-        .find((label) => label.textContent?.includes("Screen"))
-        ?.querySelector("select");
-      expect(select).toBeTruthy();
-      const options = [...select!.querySelectorAll("option")].map((opt) => opt.value).filter(Boolean);
-      expect(options).toEqual(["Detail"]);
-
+      select.focus();
       flushSync(() => {
-        select!.value = "Detail";
-        select!.dispatchEvent(new Event("change", { bubbles: true }));
+        select.value = "Detail";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
       });
-      const apply = container.querySelector<HTMLButtonElement>('button[aria-label="Apply Screen"]')!;
-      flushSync(() => apply.click());
+      expect(emitted).toEqual([[{ op: "setTypedProperty", item: "Win", layer: "Layer_0", path: ["Screen"], value: "Detail" }]]);
+      render(true);
+      expect(select.disabled).toBe(true);
+      select.blur(); // Browsers drop focus when the workspace disables inputs during an edit.
+      render(false);
+      expect(document.activeElement).toBe(select);
+      expect(select.value).toBe(""); // The host did not publish the change.
+      flushSync(() => inspector.querySelector<HTMLButtonElement>("#inspector-tab-data")!.click());
+      expect(inspector.contains(select)).toBe(true);
+      selectObject("Box");
+      expect(inspector.textContent).not.toContain("Target screen");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("only updates selected windows whose targets differ", async () => {
+    const { inspector, emitted, selectObject, dispose } = await renderInspector((bundle) => {
+      const box = bundle.screens[0]!.root.children[0]!.children[1]!;
+      box.objectType = "HmiScreenWindow";
+      box.properties.Screen = "Detail";
+    });
+    try {
+      selectObject("Box", true);
+      const select = inspector.querySelector<HTMLSelectElement>(".project-screen-target select")!;
+      expect(select.selectedOptions[0]!.text).toBe("Mixed values");
+      flushSync(() => {
+        select.value = "Detail";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
       expect(emitted).toEqual([[{ op: "setTypedProperty", item: "Win", layer: "Layer_0", path: ["Screen"], value: "Detail" }]]);
     } finally {
-      root.unmount();
-      container.remove();
+      dispose();
+    }
+  });
+
+  it("explains how to create a target when the only other screen is on another device", async () => {
+    const { container, inspector, dispose } = await renderInspector((bundle) => {
+      bundle.screens.splice(1, 1);
+      bundle.manifest.contents.screens.splice(1, 1);
+    });
+    try {
+      expect(inspector.textContent).toContain("Target screen");
+      expect(inspector.textContent).toContain("this device");
+      const create = [...inspector.querySelectorAll("button")].find((button) => button.textContent === "New screen");
+      flushSync(() => create!.click());
+      expect(container.querySelector('form[aria-label="New screen"] input[name="screenName"]')).not.toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps dynamically bound targets read-only", async () => {
+    const { inspector, dispose } = await renderInspector((bundle) => {
+      bundle.screens[0]!.root.children[0]!.children[0]!.properties.Dynamics = { Screen: { Property: "Screen" } };
+    });
+    try {
+      expect(inspector.textContent).toContain("Target screen");
+      expect(inspector.textContent).toContain("dynamic binding");
+      expect(inspector.querySelector('option[value="Detail"]')).toBeNull();
+    } finally {
+      dispose();
     }
   });
 

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import type { OpenedBundle } from "../bundle";
 import { catalogueTarget, getItemDescription, supportsItemGeometry, type ItemProperty } from "../editor/catalogue";
 import { hasNumericControlValue } from "../editor/controlParts";
@@ -15,7 +15,14 @@ import type { EditorObject } from "./ProjectObjectTools";
 import "./projectPropertyEditor.css";
 
 type Value = string | number | boolean;
-type Control = "integer" | "number" | "boolean" | "color" | "choice" | "graphic" | "screen" | "text";
+type Control = "integer" | "number" | "boolean" | "color" | "choice" | "graphic" | "text";
+
+interface PropertyEditorProps {
+  bundle: OpenedBundle;
+  selected: readonly EditorObject[];
+  disabled: boolean;
+  onEdit: (operations: readonly ScreenEditOperation[]) => void;
+}
 
 interface Field {
   label: string;
@@ -64,11 +71,7 @@ function controlFor(properties: readonly ItemProperty[], values: readonly unknow
     case "color":
     case "choice":
     case "text": return kind;
-    case "reference": {
-      const path = properties[0]!.vciPath;
-      if (isScreenPropertyPath(path)) return "screen";
-      return isGraphicPropertyPath(path) ? "graphic" : undefined;
-    }
+    case "reference": return isGraphicPropertyPath(properties[0]!.vciPath) ? "graphic" : undefined;
     case "value": {
       const observed = values.find((value) => value !== null && value !== undefined);
       const type = typeof observed;
@@ -95,27 +98,83 @@ function projectedValue(control: Control, value: unknown, choices: readonly stri
       return choices.find((choice) => choice.toLowerCase() === name) ?? value;
     }
     case "text":
-    case "graphic":
-    case "screen": return typeof value === "string" ? value : undefined;
+    case "graphic": return typeof value === "string" ? value : undefined;
   }
 }
 
-function screenChoicesFor(bundle: OpenedBundle, screen: ScreenView | undefined): string[] {
-  const device = screen ? (projectScreenRoots([screen.sourcePath])[0]?.toLowerCase() ?? "") : undefined;
+function screenChoicesFor(bundle: OpenedBundle, screen: ScreenView): string[] {
+  const device = projectScreenRoots([screen.sourcePath])[0]?.toLowerCase() ?? "";
   const names = new Set<string>();
   for (const candidate of bundle.screens) {
-    if (screen && candidate.sourcePath === screen.sourcePath) continue;
-    if (device !== undefined && (projectScreenRoots([candidate.sourcePath])[0]?.toLowerCase() ?? "") !== device) continue;
+    if (candidate.sourcePath === screen.sourcePath) continue;
+    if ((projectScreenRoots([candidate.sourcePath])[0]?.toLowerCase() ?? "") !== device) continue;
     names.add(candidate.name);
   }
   return [...names].sort((left, right) => left.localeCompare(right));
+}
+
+export function ScreenWindowTarget({ bundle, screen, selected, disabled, onEdit, onCreate }: PropertyEditorProps & {
+  screen: ScreenView;
+  onCreate: () => void;
+}) {
+  // The workspace disables inputs while publishing an edit. Keep arrow-key navigation working.
+  const restoreFocus = useRef<HTMLSelectElement | null>(null);
+  useLayoutEffect(() => {
+    if (disabled || !restoreFocus.current) return;
+    if (document.activeElement === document.body) restoreFocus.current.focus({ preventScroll: true });
+    restoreFocus.current = null;
+  }, [disabled]);
+
+  if (!selected.length || selected.some(({ node }) => node.objectType !== "HmiScreenWindow")) return null;
+
+  const dynamic = selected.some(({ node }) => isTypedPropertyDynamic(node.properties, ["Screen"]));
+  const choices = dynamic ? [] : screenChoicesFor(bundle, screen);
+  if (!choices.length) {
+    return (
+      <div className="project-screen-target">
+        <strong>Target screen</strong>
+        {dynamic ? <span>Controlled by a dynamic binding.</span> : (
+          <>
+            <span>Create another screen on this device to display it here.</span>
+            <button type="button" className="btn-secondary" disabled={disabled} onClick={onCreate}>New screen</button>
+          </>
+        )}
+      </div>
+    );
+  }
+
+  const values = selected.map(({ node }) => typeof node.properties.Screen === "string" ? node.properties.Screen : "");
+  const current = common(values);
+  const assigned = current !== undefined && choices.includes(current);
+  const prompt = current === undefined ? "Mixed values" : current ? `${current} (unavailable)` : "Choose a screen";
+
+  function choose(input: HTMLSelectElement): void {
+    const name = input.value;
+    if (disabled || !choices.includes(name)) return;
+    const edits: ScreenEditOperation[] = [];
+    for (const [index, object] of selected.entries()) {
+      if (values[index] !== name) edits.push({ op: "setTypedProperty", ...object.target, path: ["Screen"], value: name });
+    }
+    if (!edits.length) return;
+    if (document.activeElement === input) restoreFocus.current = input;
+    onEdit(edits);
+  }
+
+  return (
+    <label className="project-screen-target">
+      <strong>Target screen</strong>
+      <select value={assigned ? current : ""} disabled={disabled} onChange={(event) => choose(event.currentTarget)}>
+        {!assigned && <option value="" disabled>{prompt}</option>}
+        {choices.map((name) => <option key={name} value={name}>{name}</option>)}
+      </select>
+    </label>
+  );
 }
 
 function fieldsFor(
   bundle: OpenedBundle,
   selected: readonly EditorObject[],
   graphics: ReadonlyMap<string, string>,
-  screen: ScreenView | undefined,
 ): Field[] {
   const catalogue = selected.map(({ node }) => getItemDescription(node.objectType));
   const first = catalogue[0];
@@ -128,7 +187,8 @@ function fieldsFor(
   for (const property of first.properties) {
     const path = property.vciPath;
     const label = path.join(".");
-    if (geometry.has(label) || isFaceplateTypePropertyPath(path) || !isTypedPropertyEditable(property)) continue;
+    if (geometry.has(label) || isFaceplateTypePropertyPath(path) || isScreenPropertyPath(path) ||
+      !isTypedPropertyEditable(property)) continue;
     const matches = catalogue.flatMap((description) => {
       const match = description?.properties.find((candidate) =>
         candidate.vciPath.join(".") === label && isTypedPropertyEditable(candidate));
@@ -145,10 +205,8 @@ function fieldsFor(
     if (!control) continue;
     const choices = control === "graphic"
       ? [...graphics.keys()]
-      : control === "screen"
-        ? screenChoicesFor(bundle, screen)
-        : (property.choices?.values ?? []).filter((choice) =>
-          matches.every((entry) => entry.choices?.values.includes(choice)));
+      : (property.choices?.values ?? []).filter((choice) =>
+        matches.every((entry) => entry.choices?.values.includes(choice)));
     if (control === "choice" && !choices.length) continue;
 
     const minimums = matches.flatMap(({ range }) => typeof range?.minimum === "number" ? [range.minimum] : []);
@@ -166,7 +224,6 @@ function fieldsFor(
     if (selected.some(({ node }) => isTypedPropertyDynamic(node.properties, path))) unavailable = "Driven by a dynamic binding";
     else if (selected.some(({ node }) => !compatibleContainer(node.properties, path))) unavailable = "The exported property group is read-only";
     else if (control === "graphic" && !choices.length) unavailable = "No named graphics are captured in this project";
-    else if (control === "screen" && !choices.length) unavailable = "Create another screen on this device to choose a target screen";
     else if (control === "color" && raw.some((value, index) => value != null && typeof values[index] !== "string")) {
       unavailable = "The exported color cannot be read";
     }
@@ -208,8 +265,7 @@ function scalarInput(field: Field, input: string): Value | undefined {
     }
     case "boolean": return input === "true" ? true : input === "false" ? false : undefined;
     case "choice":
-    case "graphic":
-    case "screen": return field.choices.includes(input) ? input : undefined;
+    case "graphic": return field.choices.includes(input) ? input : undefined;
     case "text": return input;
     case "color": return undefined;
   }
@@ -230,7 +286,7 @@ function ScalarField({ field, disabled, apply, bundle, graphics }: FormProps & {
   const [changedInput, setChangedInput] = useState(false);
   const edit = scalarInput(field, input);
   const changed = changedInput && edit !== undefined && field.values.some((value) => value !== edit);
-  const choice = field.control === "choice" || field.control === "graphic" || field.control === "screen";
+  const choice = field.control === "choice" || field.control === "graphic";
   const numeric = field.control === "integer" || field.control === "number";
   const display = choice && !field.choices.includes(input) || field.control === "boolean" && input !== "false" && input !== "true" ? "" : input;
   const graphic = field.control === "graphic" ? graphics.get(input) : undefined;
@@ -318,15 +374,9 @@ function ColorField({ field, disabled, apply }: FormProps) {
   );
 }
 
-export function ProjectPropertyEditor({ bundle, screen, selected, disabled, onEdit }: {
-  bundle: OpenedBundle;
-  screen?: ScreenView | undefined;
-  selected: readonly EditorObject[];
-  disabled: boolean;
-  onEdit: (operations: readonly ScreenEditOperation[]) => void;
-}) {
+export function ProjectPropertyEditor({ bundle, selected, disabled, onEdit }: PropertyEditorProps) {
   const graphics = useMemo(() => graphicsFrom(bundle), [bundle]);
-  const fields = useMemo(() => fieldsFor(bundle, selected, graphics, screen), [bundle, selected, graphics, screen]);
+  const fields = useMemo(() => fieldsFor(bundle, selected, graphics), [bundle, selected, graphics]);
   if (!fields.length) return null;
 
   function apply(field: Field, values: readonly Value[]): void {
