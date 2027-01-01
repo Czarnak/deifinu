@@ -211,7 +211,8 @@ function ellipse(data: YAMLMap, kind: "ellipse" | "arc" | "polygon"): LocalGeome
   const bounds = { kind, x: x - rx, y: y - ry, width: 2 * rx, height: 2 * ry };
   if (kind === "ellipse") return { ...bounds, points: null };
   const sweep = {
-    start: (numericAt(data, "StartAngle") ?? 0) % 360,
+    // Matches the measured screen defaults for both arcs and ellipse segments.
+    start: (numericAt(data, "StartAngle") ?? 270) % 360,
     range: Math.max(-360, Math.min(360, numericAt(data, "AngleRange") ?? 90)),
   };
   const samples = ellipsePoints(x, y, rx, ry, sweep, identity);

@@ -203,6 +203,12 @@ public sealed class VciScreenProjectorTests
                         StartAngle: 0
                         AngleRange: 90
                         RotationAngle: 90
+                      DefaultArc:
+                        ObjectType: HmiEllipticalArc
+                        CenterX: 100
+                        CenterY: 50
+                        RadiusX: 20
+                        RadiusY: 10
             """
         );
 
@@ -220,6 +226,10 @@ public sealed class VciScreenProjectorTests
         Assert.Equal(70d, arcPoints[0].Y, 6);
         Assert.Equal(90d, arcPoints[^1].X, 6);
         Assert.Equal(50d, arcPoints[^1].Y, 6);
+        var defaultArc = Assert.IsType<VciScreenGeometry>(items[3].Geometry);
+        var defaultPoints = Assert.IsAssignableFrom<IReadOnlyList<VciScreenPoint>>(defaultArc.Points);
+        Assert.Equal(100d, defaultPoints[0].X, 6);
+        Assert.Equal(40d, defaultPoints[0].Y, 6);
         Assert.Empty(view.Diagnostics);
     }
 

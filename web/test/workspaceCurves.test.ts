@@ -19,6 +19,13 @@ Screens:
 }
 
 describe("workspace curve bounds", () => {
+  it("uses the measured screen arc start only when no explicit angle was authored", () => {
+    const defaults = projectCurve("HmiEllipticalArc", "RadiusX: 20, RadiusY: 10");
+    const explicit = projectCurve("HmiEllipticalArc", "RadiusX: 20, RadiusY: 10, StartAngle: 0");
+    expect(defaults.y).toBeCloseTo(0);
+    expect(explicit.y).toBeCloseTo(10);
+  });
+
   it("finds thin overlaps at the upper-left corner between ordinary wireframe samples", () => {
     const circle = projectCurve("HmiCircle", "Radius: 99, RotationAngle: 1", -70, -70);
     const ellipse = projectCurve("HmiEllipse", "RadiusX: 99, RadiusY: 50, RotationAngle: 90", -35, -70);
