@@ -19,7 +19,7 @@ it.each(["Monitor", "Host"])("schedules the off-screen monitor only while its sc
 
   const store = new TagStore(tables);
   const runs: ScriptInvocation[] = [];
-  const recordScriptResult = vi.fn();
+  const recordScriptResult = vi.fn<(target: unknown, value: unknown, time: number) => void>();
   const ready = () => Promise.resolve();
   const session = new ScriptSession({
     catalog, store, tables, hasProductionPolicy: () => true, hash: () => Promise.resolve("monitor"),
