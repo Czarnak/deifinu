@@ -2,12 +2,16 @@ import {
   createContext, memo, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState,
   type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode,
 } from "react";
+import { pendingSpaceTaps } from "../../spaceGesture";
 import { getItemDescription } from "../../editor/catalogue";
 import type { TagRef, WriteResult } from "../bindings/tagStore";
 import type { RenderBox, RenderImage, RenderItem, RenderScreen } from "../normalize";
 import { localizedValue, numberValue } from "../normalize/values";
 import { BasicControls } from "./BasicControls";
 import { formatIoOutput, parseIoInput } from "./formatIo";
+import {
+  acceptsOperatorFocus, acceptsOperatorPoint, guardOperatorInput, operatorCenter, syncOperatorFocus,
+} from "./operatorBoundary";
 import type { ViewIssue, ViewNode, ViewScene } from "./scene";
 import { scriptNodeOperable, viewIssueText } from "./scene";
 import { ScreenShape } from "./shapes";
@@ -113,7 +117,16 @@ function IoFieldInput({ id, name, formatted, display, format, language, unit, di
           setDraft(event.currentTarget.value);
           setError(undefined);
         }}
-        onBlur={(event) => { commit(event.currentTarget.value); setFocused(false); }}
+        onBlur={(event) => {
+          // A script can move a focused field outside the frame. Losing access
+          // to the field is not an operator confirmation of its draft.
+          if (acceptsOperatorFocus(event.currentTarget)) commit(event.currentTarget.value);
+          else {
+            setDraft(null);
+            setError(undefined);
+          }
+          setFocused(false);
+        }}
         onKeyDown={(event) => {
           if (event.key === "Enter") {
             event.preventDefault();
@@ -330,6 +343,7 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
   const hasControlFocus = item.kind === "control" &&
     (item.objectType === "HmiToggleSwitch" || item.objectType === "HmiCheckBoxGroup" || item.objectType === "HmiSlider");
   const tabStop = focusable && !hasControlFocus && (item.kind === "button" || isScriptFocusTarget?.(node));
+  const tabIndex = focusable ? (tabStop ? 0 : -1) : undefined;
   const className = [
     "render-item",
     group && "render-item--group",
@@ -362,7 +376,8 @@ const ScreenNodeView = memo(function ScreenNodeView({ node }: { node: ViewNode }
       data-render-visible={visible}
       data-render-selected={selected}
       data-render-script-enabled={onScriptEvent ? scriptEnabled : undefined}
-      tabIndex={focusable ? (tabStop ? 0 : -1) : undefined}
+      data-operator-tab={tabIndex}
+      tabIndex={tabIndex}
       style={style}
       onClick={canSelect && selectItem ? onClick : undefined}
     >
@@ -462,6 +477,8 @@ function useScriptSceneEvents(
     }>();
     let keyPress: { id: string; key: string; args: PointerArgs } | undefined;
     let pointerFocus: HTMLElement | undefined;
+    let activated: HTMLElement | undefined;
+    let pendingSpace: KeyboardEvent | undefined;
 
     function owningScreen(element: HTMLElement) {
       return element.closest<HTMLElement>("[data-render-embed], [data-render-screen]") ?? root;
@@ -488,7 +505,7 @@ function useScriptSceneEvents(
       }
       const args = press.screen.isConnected ? pointerArgs(event, press.screen, press.args[3]) : press.args;
       dispatch(press.id, { name: "Up", args });
-      if (event.type !== "pointerup" || press.contextTapped) return;
+      if (event.type !== "pointerup" || press.contextTapped || !acceptsOperatorPoint(press.element, event)) return;
       // Touch capture can leave event.target on the original node after the pointer has moved away.
       const target = typeof document.elementFromPoint === "function"
         ? document.elementFromPoint(event.clientX, event.clientY) : event.target;
@@ -497,6 +514,7 @@ function useScriptSceneEvents(
 
     function releaseOnBlur() {
       pointerFocus = undefined;
+      pendingSpace = undefined;
       const active = [...presses.values()];
       presses.clear();
       for (const press of active) dispatch(press.id, { name: "Up", args: press.args });
@@ -515,7 +533,8 @@ function useScriptSceneEvents(
     }
 
     function focusedHit(event: KeyboardEvent) {
-      return event.target === document.activeElement ? scriptHit(root, event.target) : undefined;
+      return event.target instanceof Element && event.target === document.activeElement && acceptsOperatorFocus(event.target)
+        ? scriptHit(root, event.target) : undefined;
     }
 
     function focusChanged(event: FocusEvent) {
@@ -523,10 +542,22 @@ function useScriptSceneEvents(
       const hit = scriptHit(root, event.target);
       if (!hit || hit.element === scriptHit(root, event.relatedTarget)?.element) return;
       if (event.type === "focusout" && keyPress?.id === hit.id) releaseKey();
+      if (event.type === "focusin") {
+        if (!acceptsOperatorFocus(hit.element)) return;
+        activated = hit.element;
+      } else {
+        if (activated !== hit.element) return;
+        activated = undefined;
+        pendingSpace = undefined;
+      }
       dispatch(hit.id, { name: event.type === "focusin" ? "Activated" : "Deactivated", args: [] });
     }
 
     function keyDown(event: KeyboardEvent) {
+      if (pendingSpaceTaps.has(event)) {
+        if (!event.repeat) pendingSpace = event;
+        return;
+      }
       const hit = focusedHit(event);
       if (!hit) return;
       if (event.key === "Escape") pointerFocus = undefined;
@@ -545,9 +576,9 @@ function useScriptSceneEvents(
         // Keep native button activation, but don't scroll the canvas or auto-repeat an action.
         if (event.repeat || !(event.target instanceof HTMLButtonElement)) event.preventDefault();
         if (!event.repeat && !keyPress) {
-          const { left, top, width, height } = hit.element.getBoundingClientRect();
+          const { clientX, clientY } = operatorCenter(hit.element);
           const args: PointerArgs = [
-            ...screenPoint(owningScreen(hit.element), left + width / 2, top + height / 2),
+            ...screenPoint(owningScreen(hit.element), clientX, clientY),
             modifiers(event), event.key === "Enter" ? 256 : 257,
           ];
           keyPress = { id: hit.id, key: event.key, args };
@@ -569,9 +600,21 @@ function useScriptSceneEvents(
 
     function keyUp(event: KeyboardEvent) {
       if (isTab(event)) return;
+      let nativeTap: HTMLButtonElement | undefined;
+      if (event.code === "Space" && pendingSpace) {
+        const down = pendingSpace;
+        pendingSpace = undefined;
+        if (event.target instanceof HTMLButtonElement) {
+          event.preventDefault();
+          nativeTap = event.target;
+        }
+        if (!pendingSpaceTaps.delete(down) || down.target !== event.target) return;
+        keyDown(down);
+      }
       const hit = focusedHit(event);
       if (hit) dispatch(hit.id, { name: "KeyUp", args: [event.keyCode, modifiers(event)] });
       if (event.key === keyPress?.key) releaseKey(modifiers(event), hit?.id);
+      if (hit && nativeTap) nativeTap.click();
     }
 
     root.addEventListener("pointerdown", down);
@@ -612,6 +655,8 @@ export interface ScreenSceneProps {
   showHidden?: boolean;
   /** Expose the root scene in an engineering workspace. Embedded screens keep their local clips. */
   exposeRootOverflow?: boolean;
+  /** The editing canvas owns its own gestures, including those outside the native screen. */
+  operatorBoundary?: boolean;
   onImageIssues?: (issues: readonly ViewIssue[]) => void;
   onImagesSettled?: () => void;
   onWriteTag?: WriteTag | undefined;
@@ -621,14 +666,50 @@ export interface ScreenSceneProps {
   renderScriptBadge?: ((node: ViewNode) => ReactNode) | undefined;
 }
 
+// A clock or tag update can replace the scene while reusing its layout. Avoid
+// forcing a DOM layout for every focus target when only the paint changed.
+function sameOperatorLayout(previous: ViewScene, scene: ViewScene): boolean {
+  if (previous.screen !== scene.screen || previous.byId.size !== scene.byId.size) return false;
+  for (const [id, node] of scene.byId) {
+    const old = previous.byId.get(id);
+    if (old === node) continue;
+    if (!old || old.parentId !== node.parentId || old.visible !== node.visible ||
+        old.hiddenByOverride !== node.hiddenByOverride || old.embed !== node.embed ||
+        scriptNodeOperable(old) !== scriptNodeOperable(node)) return false;
+    const item = node.item;
+    if (old.item !== item && (old.item.kind !== item.kind || item.kind === "control" || item.field ||
+        old.item.transform !== item.transform || old.item.box.x !== item.box.x || old.item.box.y !== item.box.y ||
+        old.item.box.width !== item.box.width || old.item.box.height !== item.box.height)) return false;
+  }
+  return true;
+}
+
 export function ScreenScene({
   scene, language, selection, selectItem, highlightFallbacks = false, stretchEmbeds = false, showHidden = false,
   onImageIssues, onImagesSettled, onWriteTag, onScriptEvent, isScriptFocusTarget, focusRequest, renderScriptBadge,
-  exposeRootOverflow = false,
+  exposeRootOverflow = false, operatorBoundary = true,
 }: ScreenSceneProps) {
   const surfaceRef = useScriptSceneEvents(scene, onScriptEvent, isScriptFocusTarget);
   const handledFocus = useRef<ScreenSceneFocusRequest>(undefined);
   const running = onScriptEvent !== undefined;
+  const inspect = useEffectEvent((id: string) => selectItem(id));
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (!operatorBoundary || !surface) return;
+    return guardOperatorInput(surface, (id) => inspect(id));
+  }, [operatorBoundary, surfaceRef]);
+  const measuredScene = useRef<ViewScene | null>(null);
+  useLayoutEffect(() => {
+    measuredScene.current = null;
+  }, [running, onWriteTag, isScriptFocusTarget, showHidden, stretchEmbeds,
+    renderScriptBadge, operatorBoundary, exposeRootOverflow, surfaceRef]);
+  useLayoutEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface || !operatorBoundary) return;
+    if (!measuredScene.current || !sameOperatorLayout(measuredScene.current, scene)) syncOperatorFocus(surface);
+    measuredScene.current = scene;
+  }, [scene, running, onWriteTag, isScriptFocusTarget, showHidden, stretchEmbeds,
+    renderScriptBadge, operatorBoundary, exposeRootOverflow, surfaceRef]);
   useLayoutEffect(() => {
     const surface = surfaceRef.current;
     if (!running || !surface || !focusRequest || handledFocus.current === focusRequest) return;
@@ -636,13 +717,14 @@ export function ScreenScene({
     const item = Array.from(surface.querySelectorAll<HTMLElement>("[data-render-script-enabled=true]")).find(
       (node) => node.dataset.renderItem === focusRequest.nodeId && node.closest("[data-render-screen]") === surface,
     );
-    if (!item) return;
+    if (!item || !acceptsOperatorFocus(item)) return;
     const input = Array.from(item.querySelectorAll<HTMLElement>(
       'input:enabled, button:enabled, [role="slider"][tabindex="0"]',
     )).find(
       (node) => !node.closest("[data-script-badge]") && node.closest("[data-render-item]") === item,
     );
-    (input ?? item).focus({ preventScroll: true });
+    const target = input ?? item;
+    if (acceptsOperatorFocus(target)) target.focus({ preventScroll: true });
   }, [focusRequest, running, surfaceRef]);
   const images = useImages(scene.images, scene.visibleImages);
   useEffect(() => {
@@ -685,6 +767,7 @@ export function ScreenScene({
       ref={surfaceRef}
       className={exposeRootOverflow ? "render-screen render-screen--workspace" : "render-screen"}
       data-render-screen={screen.id}
+      data-operator-boundary={operatorBoundary ? undefined : "off"}
       style={{ width: screen.width, height: screen.height, backgroundColor: screen.background }}
     >
       <SceneInteraction.Provider value={interaction}>

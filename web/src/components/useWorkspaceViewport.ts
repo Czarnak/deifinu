@@ -2,6 +2,7 @@ import {
   useEffectEvent, useLayoutEffect, useRef, useState,
   type MouseEvent, type PointerEvent, type UIEvent,
 } from "react";
+import { pendingSpaceTaps } from "../spaceGesture";
 import type { ScreenPoint } from "../generated/types";
 import type { Box, Size } from "../editor/workspaceGeometry";
 import {
@@ -44,7 +45,7 @@ export function useWorkspaceViewport({ width, height, identity, enabled = true, 
   const stage = useRef<HTMLDivElement>(null);
   const pixels = useRef<HTMLDivElement>(null);
   const pan = useRef<Pan | null>(null);
-  const space = useRef(false);
+  const space = useRef<KeyboardEvent | null>(null);
   const suppressClick = useRef(false);
   const [panning, setPanning] = useState(false);
   const [camera, setCamera] = useState<Camera>(() => {
@@ -134,7 +135,7 @@ export function useWorkspaceViewport({ width, height, identity, enabled = true, 
     const current = pan.current;
     pan.current = null;
     if (current && element?.hasPointerCapture?.(current.id)) element.releasePointerCapture(current.id);
-    setPanning(space.current);
+    setPanning(Boolean(space.current));
   }
 
   useLayoutEffect(() => {
@@ -144,7 +145,8 @@ export function useWorkspaceViewport({ width, height, identity, enabled = true, 
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => resize(false)) : null;
     observer?.observe(element);
     function cancel(): void {
-      space.current = false;
+      if (space.current) pendingSpaceTaps.delete(space.current);
+      space.current = null;
       endPan();
     }
     function keyDown(event: KeyboardEvent): void {
@@ -155,14 +157,16 @@ export function useWorkspaceViewport({ width, height, identity, enabled = true, 
       }
       if (event.code !== "Space" || event.altKey || event.ctrlKey || event.metaKey || inputTarget(event.target)) return;
       if (event.target !== element && !element?.matches(":hover")) return;
-      if (event.target instanceof Element && event.target.closest("button,a[href]")) return;
+      if (event.target instanceof Element && event.target.closest("button,a[href]") &&
+          !(element?.contains(event.target) && event.target.closest(".render-control"))) return;
       event.preventDefault();
-      space.current = true;
+      pendingSpaceTaps.add(event);
+      if (!event.repeat) space.current = event;
       setPanning(true);
     }
     function keyUp(event: KeyboardEvent): void {
       if (event.code !== "Space" || !space.current) return;
-      space.current = false;
+      space.current = null;
       setPanning(Boolean(pan.current));
     }
     element.addEventListener("wheel", wheel, { passive: false, capture: true });
@@ -194,6 +198,7 @@ export function useWorkspaceViewport({ width, height, identity, enabled = true, 
     if (!enabled || pan.current || busy?.()) return;
     suppressClick.current = false;
     if (event.button !== 1 && !(space.current && event.button === 0)) return;
+    if (space.current) pendingSpaceTaps.delete(space.current);
     event.preventDefault();
     event.stopPropagation();
     const element = event.currentTarget;

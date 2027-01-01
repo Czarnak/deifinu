@@ -136,6 +136,59 @@ describe("screen controls", () => {
     expect(thumb().getAttribute("aria-valuenow")).toBe("5");
   });
 
+  it("cancels a captured slider once at the native edge and ignores motion back inside", () => {
+    host.dataset.renderScreen = "Main";
+    host.getBoundingClientRect = () => new DOMRect(10, 20, 200, 300);
+    const item = control("HmiSlider", { ProcessValue: 3, StraightScale: { BeginValue: 0, EndValue: 5 } });
+    act(() => root.render(<BasicControls item={item} running />));
+    const thumb = host.querySelector<HTMLElement>('[role="slider"]')!;
+    const matrix = vi.fn(() => ({ inverse: () => ({}) }));
+    Object.defineProperty(host.querySelector("svg")!, "getScreenCTM", { value: matrix });
+    vi.stubGlobal("DOMPoint", class {
+      readonly x: number;
+      readonly y: number;
+      constructor(x: number, y: number) { this.x = x; this.y = y; }
+      matrixTransform() { return this; }
+    });
+    const capture = thumb.setPointerCapture = vi.fn();
+    const release = thumb.releasePointerCapture = vi.fn();
+    thumb.hasPointerCapture = () => capture.mock.calls.length > release.mock.calls.length;
+    function pointer(type: string, clientX: number) {
+      act(() => { thumb.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, button: 0, pointerId: 7, clientX, clientY: 100,
+      })); });
+    }
+    pointer("pointerdown", 210);
+    expect(matrix).not.toHaveBeenCalled();
+    pointer("pointerdown", 209);
+    expect(capture).toHaveBeenCalledWith(7);
+    pointer("pointermove", 210);
+    pointer("pointermove", 110);
+    pointer("pointerup", 110);
+    expect(release).toHaveBeenCalledExactlyOnceWith(7);
+    expect(matrix).toHaveBeenCalledTimes(1);
+    expect(thumb.getAttribute("aria-valuenow")).toBe("3");
+    pointer("pointerdown", 50);
+    pointer("pointercancel", 50);
+    expect(release).toHaveBeenCalledTimes(2);
+  });
+
+  it("removes a slider thumb from keyboard input after a local change moves it outside", () => {
+    host.dataset.renderScreen = "Main";
+    host.getBoundingClientRect = () => new DOMRect(0, 0, 100, 100);
+    const item = control("HmiSlider", { ProcessValue: 3, StraightScale: { BeginValue: 0, EndValue: 5 } });
+    act(() => root.render(<BasicControls item={item} running />));
+    const thumb = host.querySelector<HTMLElement>('[role="slider"]')!;
+    thumb.getBoundingClientRect = () => new DOMRect(thumb.ariaValueNow === "5" ? 110 : 20, 0, 10, 10);
+    const press = (key: string) => act(() => {
+      thumb.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key }));
+    });
+    press("End");
+    expect(thumb.inert).toBe(true);
+    press("Home");
+    expect(thumb.ariaValueNow).toBe("5");
+  });
+
   it("shows a resolved bar value in the captured default scale", () => {
     const item = { ...control("HmiBar"), bindingResults: {
       ProcessValue: { status: "resolved", value: 37, message: "Tag" },

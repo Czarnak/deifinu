@@ -444,7 +444,7 @@ export function ProjectObjectCanvas({
             "--screen-line": `${1 / scale}px`,
           } as CSSProperties}>
             <ScreenScene scene={scene} language={language} selection={outlines[0]?.id ?? null} selectItem={ignoreNodeClick}
-              exposeRootOverflow />
+              exposeRootOverflow operatorBoundary={false} />
             {(hidden.length > 0 || (showBoundaries && findings.length > 0)) && (
               <WorkspaceBoundaryOverlay scene={scene} findings={showBoundaries ? findings : []} hidden={hidden} scale={scale} />
             )}
