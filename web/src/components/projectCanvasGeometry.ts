@@ -1,6 +1,7 @@
 import type { OpenedBundle } from "../bundle";
 import { supportsItemGeometry } from "../editor/catalogue";
 import { isGeometryInteger, readItemPoints, type ItemGeometryOperation } from "../editor/itemGeometryEdits";
+import { rotatePoint as rotate } from "../editor/workspaceGeometry";
 import { createLiveResolver } from "../render/bindings";
 import { TagStore } from "../render/bindings/tagStore";
 import { normalizeBundle, type RenderBox, type RenderItem, type RenderPoint } from "../render/normalize";
@@ -86,13 +87,6 @@ export function canMoveCanvasItem(item: RenderItem): boolean {
 
 export function canResizeCanvasItem(item: RenderItem): boolean {
   return item.kind !== "group" && canMoveCanvasItem(item);
-}
-
-function rotate(point: RenderPoint, angle: number): RenderPoint {
-  const radians = angle * Math.PI / 180;
-  const cos = Math.cos(radians);
-  const sin = Math.sin(radians);
-  return { x: point.x * cos - point.y * sin, y: point.x * sin + point.y * cos };
 }
 
 export function canvasPoint(frame: Frame, point: RenderPoint): RenderPoint {

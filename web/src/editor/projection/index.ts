@@ -37,6 +37,7 @@ export function projectVciScreen(input: VciScreenProjectionInput): ScreenView {
 
   const diagnostics: string[] = [];
   const unknownTypes = new Set<string>();
+  const frame = { width: numericAt(screen, "Width") ?? 0, height: numericAt(screen, "Height") ?? 0 };
   let nextId = 0;
 
   function node(
@@ -55,7 +56,7 @@ export function projectVciScreen(input: VciScreenProjectionInput): ScreenView {
       const local = localGeometry(data, objectType);
       if (local) {
         transform = rotate(parentTransform, data, local);
-        geometry = screenGeometry(local, transform);
+        geometry = screenGeometry(local, transform, frame);
       }
       if (!hasDedicatedGeometry(objectType) && !unknownTypes.has(objectType)) {
         unknownTypes.add(objectType);

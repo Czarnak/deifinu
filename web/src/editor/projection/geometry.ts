@@ -141,15 +141,65 @@ function polyline(data: YAMLMap, kind: "polyline" | "polygon", minimum: number):
   return fromPoints(kind, points);
 }
 
-function ellipsePoints(x: number, y: number, rx: number, ry: number, start: number, range: number): ScreenPoint[] {
-  const steps = Math.max(1, Math.ceil(Math.abs(range) / 8));
-  return Array.from({ length: steps + 1 }, (_, index) => {
-    const angle = radians(start + range * index / steps);
+interface Sweep {
+  start: number;
+  range: number;
+}
+
+// Keep the signed sweep until the enclosing group's rotation is known.
+type LocalGeometry = ScreenGeometry & { sweep?: Sweep };
+type ScreenSize = { width: number; height: number };
+
+function ellipsePoints(
+  x: number, y: number, rx: number, ry: number, { start, range }: Sweep, transform: Transform, screen?: ScreenSize,
+): ScreenPoint[] {
+  const length = Math.abs(range);
+  const direction = Math.sign(range);
+  const steps = Math.max(1, Math.ceil(length / 8));
+  const offsets = Array.from({ length: steps + 1 }, (_, index) => length * index / steps);
+  const crossings = [0, length];
+  const center = apply(transform, { x, y });
+  const { cos, sin } = transform;
+  function insert(degrees: number, crossing = false): void {
+    const offset = ((degrees - start) * direction % 360 + 360) % 360;
+    if (!(offset > 0 && offset < length)) return;
+    if (crossing) crossings.push(offset);
+    if (!offsets.some((value) => Math.abs(value - offset) < 1e-12)) offsets.push(offset);
+  }
+  // Each screen axis is origin + amplitude * cos(t - maximum). Split at its
+  // extrema and at each frame edge so that no chord cuts across a corner.
+  function splitAxis(a: number, b: number, origin: number, size?: number): void {
+    const amplitude = Math.hypot(a, b);
+    if (!(amplitude > 0) || !Number.isFinite(amplitude)) return;
+    const maximum = Math.atan2(b, a) * 180 / Math.PI;
+    insert(maximum);
+    insert(maximum + 180);
+    if (size === undefined) return;
+    for (const edge of size > 0 ? [0, size] : [0]) {
+      const ratio = (edge - origin) / amplitude;
+      if (!Number.isFinite(ratio) || Math.abs(ratio) > 1) continue;
+      const angle = Math.acos(ratio) * 180 / Math.PI;
+      insert(maximum - angle, true);
+      insert(maximum + angle, true);
+    }
+  }
+  splitAxis(cos * rx, -sin * ry, center.x, screen?.width);
+  splitAxis(sin * rx, cos * ry, center.y, screen?.height);
+  // Even a very short overlap must have an interior sample, not just two
+  // boundary contacts. Reuse an existing sample whenever possible.
+  crossings.sort((a, b) => a - b);
+  for (let i = 1; i < crossings.length && crossings.length > 2; i++) {
+    const from = crossings[i - 1]!;
+    const to = crossings[i]!;
+    if (to - from > 1e-12 && !offsets.some((v) => v > from && v < to)) offsets.push((from + to) / 2);
+  }
+  return offsets.sort((a, b) => a - b).map((offset) => {
+    const angle = radians(start + direction * offset);
     return { x: x + rx * Math.cos(angle), y: y + ry * Math.sin(angle) };
   });
 }
 
-function ellipse(data: YAMLMap, kind: "ellipse" | "arc" | "polygon"): ScreenGeometry | null {
+function ellipse(data: YAMLMap, kind: "ellipse" | "arc" | "polygon"): LocalGeometry | null {
   const x = numericAt(data, "CenterX");
   const y = numericAt(data, "CenterY");
   const radius = numericAt(data, "Radius");
@@ -158,17 +208,17 @@ function ellipse(data: YAMLMap, kind: "ellipse" | "arc" | "polygon"): ScreenGeom
   if (x === undefined || y === undefined || rx === undefined || rx <= 0 || ry === undefined || ry <= 0) {
     return kind === "ellipse" ? box(data, kind) : null;
   }
-  let points: ScreenPoint[] | null = null;
-  if (kind !== "ellipse") {
-    const start = numericAt(data, "StartAngle") ?? 0;
-    const range = Math.max(-360, Math.min(360, numericAt(data, "AngleRange") ?? 90));
-    const samples = ellipsePoints(x, y, rx, ry, start, range);
-    points = kind === "polygon" ? [{ x, y }, ...samples] : samples;
-  }
-  return { kind, x: x - rx, y: y - ry, width: 2 * rx, height: 2 * ry, points };
+  const bounds = { kind, x: x - rx, y: y - ry, width: 2 * rx, height: 2 * ry };
+  if (kind === "ellipse") return { ...bounds, points: null };
+  const sweep = {
+    start: (numericAt(data, "StartAngle") ?? 0) % 360,
+    range: Math.max(-360, Math.min(360, numericAt(data, "AngleRange") ?? 90)),
+  };
+  const samples = ellipsePoints(x, y, rx, ry, sweep, identity);
+  return { ...bounds, sweep, points: kind === "polygon" ? [{ x, y }, ...samples] : samples };
 }
 
-export function localGeometry(data: YAMLMap, type: string): ScreenGeometry | null {
+export function localGeometry(data: YAMLMap, type: string): LocalGeometry | null {
   const kind = shapeKinds.get(type);
   switch (kind) {
     case "line": return line(data);
@@ -180,13 +230,19 @@ export function localGeometry(data: YAMLMap, type: string): ScreenGeometry | nul
   }
 }
 
-export function screenGeometry(local: ScreenGeometry, transform: Transform): ScreenGeometry | null {
-  if (local.points) return fromPoints(local.kind, local.points.map((point) => apply(transform, point)));
+export function screenGeometry(local: LocalGeometry, transform: Transform, screen?: ScreenSize): ScreenGeometry | null {
   const { x, y, width, height } = local;
-  if (Math.abs(transform.sin) > 1e-12 || Math.abs(transform.cos - 1) > 1e-12) {
-    const boundary = local.kind === "ellipse"
-      ? ellipsePoints(x + width / 2, y + height / 2, width / 2, height / 2, 0, 360)
-      : [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }];
+  const rotated = Math.abs(transform.sin) > 1e-12 || Math.abs(transform.cos - 1) > 1e-12;
+  if ((rotated && local.kind === "ellipse") || (local.sweep && (rotated || screen))) {
+    const center = { x: x + width / 2, y: y + height / 2 };
+    const sweep = local.sweep ?? { start: 0, range: 360 };
+    const boundary = ellipsePoints(center.x, center.y, width / 2, height / 2, sweep, transform, screen);
+    if (local.kind === "polygon") boundary.unshift(center);
+    return fromPoints(local.kind === "arc" ? "arc" : "polygon", boundary.map((point) => apply(transform, point)));
+  }
+  if (local.points) return fromPoints(local.kind, local.points.map((point) => apply(transform, point)));
+  if (rotated) {
+    const boundary = [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }];
     return fromPoints("polygon", boundary.map((point) => apply(transform, point)));
   }
   const topLeft = apply(transform, { x, y });
