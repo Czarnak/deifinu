@@ -26,6 +26,7 @@ See the [architecture guide](docs/architecture.md) for the component boundaries.
 | [.NET 10 SDK](https://dotnet.microsoft.com/download) | Install the exact SDK version in [global.json](global.json). |
 | [Node.js 24](https://nodejs.org/) (with npm)         | Building the web UI and the CLI editor, and running web tests.                |
 | PowerShell 7 (`pwsh`)                                | The repository scripts in `scripts/`.                                          |
+| Rust via rustup, MSVC x64 and the Windows SDK         | Native CLI development, the Windows comparison job and optional native staging. |
 | TIA Portal V21.1 with Openness _(optional)_          | Building against the installed API and verifying the live integration.        |
 
 ## Build and test
@@ -83,6 +84,40 @@ npm run build            # output: web/dist
 To preview the standalone site, run `npm run build:site` and `npm run preview:site` from `web/`, then
 open `http://127.0.0.1:4180/deifinu/`. The site build replaces `artifacts/site` with the landing page,
 viewer, guide and versioned schemas.
+
+### Testing the Rust CLI candidate on Windows
+
+The default distribution still uses `src/Deifinu.Cli`. Install the toolchain pinned in
+[`rust-toolchain.toml`](rust-toolchain.toml) with the x64 MSVC host. Install the C++ build
+tools and Windows SDK for the C parsers, linker and resource compiler. Run from the root
+with the reference stubs and web dependencies prepared as above.
+
+```powershell
+cargo fmt --all --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace -- --test-threads=1
+```
+
+Follow the [executable comparison instructions](tests/contracts/cli/README.md) to check
+the managed and Rust implementations against the same projects. For an isolated package
+rehearsal, build the desktop with its locked worker and substitute the Rust CLI at staging.
+
+```powershell
+$stage = ./scripts/pack.ps1 -NativeCli -StageOnly
+./tests/release/Test-NativeCliStage.ps1 -StageRoot $stage.StageRoot
+& (Join-Path $stage.MergedPayload 'deifinu-cli.exe') --help
+```
+
+The rehearsal writes a fresh portable installation under `artifacts/pack/`. Use the
+absolute executable path so PATH cannot select a different installation. The stage
+contains the build manifest, dependency notices and distribution inventory. Review
+changes to the Rust toolchain, locked package graph and attribution files together
+with [the native notices inventory](docs/rust-distribution-notices.json).
+The CLI links the MSVC C runtime statically. Staging checks the Windows imports and
+rejects an added runtime DLL dependency. Review toolset redistribution terms before
+switching the release path. The notice generator reads the standard library's
+`COPYRIGHT-library.html` from the pinned toolchain's `rust-docs` component.
+The native option cannot create an installer, publish an update or promote the candidate.
 
 ### Web dev server
 

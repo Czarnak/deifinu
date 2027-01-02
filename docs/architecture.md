@@ -56,6 +56,7 @@ flowchart LR
 | `Deifinu.Core`                | C#, .NET 10 (Windows)       | Starts and talks to the worker; runs the doctor checks; defines the messages between app and UI.     |
 | `Deifinu.App` (`Deifinu.exe`) | C#, .NET 10, WPF + WebView2 | Desktop host: serves the UI from a local folder and answers host requests.                           |
 | `Deifinu.Cli` (`deifinu-cli`) | C#, .NET 10                 | Command-line access to the same features for support and automation.                                 |
+| `rust/` (CLI candidate)       | Rust, Windows x64           | Executable compatibility tests and opt-in private staging during the CLI migration.                  |
 | `web/`                        | TypeScript, React, Vite     | Renderer, simulator and debugger UI. Builds to a static folder.                                      |
 | `schema/`                     | JSON Schema draft 2020-12   | Single source of truth for the bundle format; TypeScript types and validators are generated from it. |
 
@@ -692,7 +693,15 @@ The browser preserves the original inventory and rebuilds affected working files
 the editor. The desktop requests staged intake, reads the versioned screens through the host bridge and
 returns the planned changes to the host. The host verifies the affected sources, checks the inventory and
 publishes the complete project directory in one move. A failed stage cannot publish a partial project.
-The CLI runs the same planner in its V8 host and uses the same native publication checks.
+The shipping CLI runs the same planner in its V8 host and uses the same native publication checks.
+The Rust CLI candidate implements its own offline planner and transaction logic. It reads
+the same saved project files and undo history. It delegates rendering to the adjacent
+desktop executable and engineering requests to the same locked Openness worker. Only the
+App contributes worker files to the native staging directory. The caller still needs
+desktop approval for a TIA import and separate permission to run project scripts.
+See [the executable contracts](../tests/contracts/cli/README.md) for the comparison
+boundary and [the staging procedure](../CONTRIBUTING.md#testing-the-rust-cli-candidate-on-windows)
+for the private package.
 
 **Agents edit saved projects.** The CLI reads and writes the editable folder. The Windows desktop watches
 that folder, merges independent changes into the open draft and asks the user to resolve overlapping edits.

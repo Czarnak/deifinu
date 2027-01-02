@@ -2,7 +2,8 @@
 param(
     [Parameter(Mandatory)][string]$AppPublish,
     [Parameter(Mandatory)][string]$CliPublish,
-    [Parameter(Mandatory)][string]$Destination
+    [Parameter(Mandatory)][string]$Destination,
+    [ValidateNotNullOrEmpty()][string]$NativeCliManifest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -133,9 +134,31 @@ if ($destinationDirectory.EnumerateFileSystemInfos() | Select-Object -First 1) {
     throw "Destination must be empty: '$($destinationDirectory.FullName)'."
 }
 
+$nativeCli = $PSBoundParameters.ContainsKey('NativeCliManifest')
+if ($nativeCli) {
+    . (Join-Path $PSScriptRoot 'native-publish-inputs.ps1')
+    $verifyNative = Join-Path $PSScriptRoot 'verify-native-cli.ps1'
+    & $verifyNative -CliPublish $cliDirectory.FullName -NativeCliManifest $NativeCliManifest
+}
+
 $mergedEntries = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
 Add-PublishedHost $appDirectory 'App' 'Deifinu' $destinationDirectory.FullName $mergedEntries
-Add-PublishedHost $cliDirectory 'CLI' 'deifinu-cli' $destinationDirectory.FullName $mergedEntries
+if ($nativeCli) {
+    $appFiles = foreach ($entry in $mergedEntries.Values) {
+        if (-not $entry.IsDirectory) { $entry.RelativePath.Replace('\', '/') }
+    }
+    Assert-NativeAppPublish $appDirectory.FullName $appFiles
+    # Do not let the managed hosts' byte-identical file sharing rule admit a
+    # second CLI from the App or any additional worker files from the CLI.
+    $cliEntries = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+    Add-PublishedDirectory $cliDirectory 'CLI' '' $destinationDirectory.FullName $cliEntries $mergedEntries
+    if ($cliEntries.Count -ne 1 -or -not $cliEntries.ContainsKey('deifinu-cli.exe') -or
+        $cliEntries['deifinu-cli.exe'].IsDirectory) {
+        throw 'The native CLI publish must contain only deifinu-cli.exe.'
+    }
+} else {
+    Add-PublishedHost $cliDirectory 'CLI' 'deifinu-cli' $destinationDirectory.FullName $mergedEntries
+}
 
 foreach ($entry in $mergedEntries.Values) {
     if ($entry.IsDirectory) {
@@ -144,4 +167,9 @@ foreach ($entry in $mergedEntries.Values) {
         $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($entry.Target))
         [IO.File]::Copy($entry.FullName, $entry.Target)
     }
+}
+
+if ($nativeCli) {
+    Assert-AppWorker $destinationDirectory.FullName
+    & $verifyNative -CliPublish $cliDirectory.FullName -NativeCliManifest $NativeCliManifest -Payload $destinationDirectory.FullName
 }

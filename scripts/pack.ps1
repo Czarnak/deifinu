@@ -2,6 +2,7 @@
 param(
     [switch]$PrepareOnly,
     [switch]$StageOnly,
+    [switch]$NativeCli,
     [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$Baseline,
     [string]$Predecessor,
     [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$PredecessorSha256
@@ -9,6 +10,10 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+if ($NativeCli -and !$StageOnly) {
+    throw 'The native CLI is available only in an isolated -StageOnly build.'
+}
 
 if (($PrepareOnly -and $StageOnly) -or (($PrepareOnly -or $StageOnly) -and ($Predecessor -or $PredecessorSha256))) {
     throw 'Choose one packaging phase. Predecessors are only used when building Velopack artifacts.'
@@ -107,12 +112,18 @@ try {
     $stage = Join-Path $pack $runName
     if (Test-Path -LiteralPath $stage) { throw 'A fresh packaging directory could not be allocated.' }
     $null = [IO.Directory]::CreateDirectory($stage)
+    $merged = Join-Path $stage 'merged'
+    if ($NativeCli) {
+        $portable = Get-PlainDirectory (Join-Path $stage 'portable')
+        $null = New-Item -ItemType File -Path (Join-Path $portable '.portable')
+        $merged = Join-Path $portable 'current'
+    }
     $context = [pscustomobject][ordered]@{
         RepositoryRoot = $repoRoot
         StageRoot = $stage
         AppPublish = Get-PlainDirectory (Join-Path $stage 'app')
         CliPublish = Get-PlainDirectory (Join-Path $stage 'cli')
-        MergedPayload = Get-PlainDirectory (Join-Path $stage 'merged')
+        MergedPayload = Get-PlainDirectory $merged
         ReleaseOutput = Get-PlainDirectory (Join-Path $stage 'release')
         Predecessors = Get-PlainDirectory (Join-Path $stage 'predecessors')
         GuideOutput = Join-Path $stage 'guide'
@@ -145,12 +156,24 @@ try {
     Invoke-PackTool node @('web/scripts/build-guide.mjs', $context.GuideOutput) | Write-Host
 
     Publish-DesktopHost 'App' $context.AppPublish $context.RuntimeVersion
-    Publish-DesktopHost 'Cli' $context.CliPublish $context.RuntimeVersion
+    $nativeOptions = @{}
+    $noticeMode = '--published'
+    $workerSources = @($context.AppPublish, $context.MergedPayload)
+    if ($NativeCli) {
+        $manifestPath = Join-Path $stage 'native-cli.json'
+        & (Join-Path $PSScriptRoot 'build-native-cli.ps1') -Destination $context.CliPublish -Manifest $manifestPath -Version $version | Write-Host
+        $nativeOptions.NativeCliManifest = $manifestPath
+        $context | Add-Member -NotePropertyName NativeCliManifest -NotePropertyValue $manifestPath
+        $noticeMode = '--published-native'
+    } else {
+        Publish-DesktopHost 'Cli' $context.CliPublish $context.RuntimeVersion
+        $workerSources += $context.CliPublish
+    }
     & (Join-Path $PSScriptRoot 'merge-published-hosts.ps1') -AppPublish $context.AppPublish `
-        -CliPublish $context.CliPublish -Destination $context.MergedPayload
+        -CliPublish $context.CliPublish -Destination $context.MergedPayload @nativeOptions
 
     $lockedManifestHash = (Get-FileHash -LiteralPath 'worker.lock' -Algorithm SHA256).Hash
-    $workers = foreach ($payload in $context.AppPublish, $context.CliPublish, $context.MergedPayload) {
+    $workers = foreach ($payload in $workerSources) {
         $manifest = Join-Path $payload 'worker.lock'
         if ((Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash -cne $lockedManifestHash) {
             throw "Published worker manifest does not match worker.lock: '$manifest'."
@@ -159,7 +182,7 @@ try {
     }
     & (Join-Path $PSScriptRoot 'verify-worker-lock.ps1') -WorkerDirectory $workers
 
-    Invoke-PackTool node @('scripts/generate-distribution-notices.mjs', 'desktop', '--published',
+    Invoke-PackTool node @('scripts/generate-distribution-notices.mjs', 'desktop', $noticeMode,
         $context.AppPublish, $context.CliPublish, $context.NoticesOutput) | Write-Host
     $distributionFiles = @($context.GuideOutput, (Join-Path $context.NoticesOutput 'LICENSE'),
         (Join-Path $context.NoticesOutput 'THIRD-PARTY-NOTICES.txt'))
@@ -178,7 +201,7 @@ try {
         Payload = $context.MergedPayload
         WriteInventory = $context.DistributionInventory
     }
-    & (Join-Path $PSScriptRoot 'verify-distribution.ps1') @distributionCheck
+    & (Join-Path $PSScriptRoot 'verify-distribution.ps1') @distributionCheck @nativeOptions
 
     $editorProbe = Join-Path $context.StageRoot 'editor-smoke'
     $null = [IO.Directory]::CreateDirectory($editorProbe)
@@ -215,7 +238,11 @@ Screens:
     [IO.File]::Delete($editedScreen)
     [IO.Directory]::Delete($edited)
     $probeOutput.Delete()
-    Write-Host 'Verified the packaged CLI editor with ClearScript V8.'
+    Write-Host 'Verified the packaged CLI editor on a synthetic screen.'
+
+    if ($NativeCli) {
+        & (Join-Path $PSScriptRoot 'verify-distribution.ps1') -Payload $context.MergedPayload -Inventory $context.DistributionInventory
+    }
 
     if (-not $StageOnly) {
         $packArguments = @{

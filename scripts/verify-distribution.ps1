@@ -7,6 +7,7 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Stage')][string]$GuideSource,
     [Parameter(Mandatory, ParameterSetName = 'Stage')][string]$NoticesSource,
     [Parameter(Mandatory, ParameterSetName = 'Stage')][string]$WriteInventory,
+    [Parameter(ParameterSetName = 'Stage')][ValidateNotNullOrEmpty()][string]$NativeCliManifest,
     [Parameter(Mandatory, ParameterSetName = 'Verify')][string]$Inventory,
     [Parameter(ParameterSetName = 'Verify')][string]$SupplementalInventory
 )
@@ -100,7 +101,7 @@ function Get-Digest([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
 
-function Read-DistributionInventory([string]$Path, [string]$Prefix = '') {
+function Read-DistributionInventory([string]$Path, [string]$Prefix = '', [switch]$AsManifest) {
     $data = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable
     if ($data -isnot [System.Collections.IDictionary] -or $data['schemaVersion'] -isnot [long] -or
         $data.schemaVersion -ne 1 -or $data['version'] -isnot [string] -or
@@ -116,19 +117,35 @@ function Read-DistributionInventory([string]$Path, [string]$Prefix = '') {
         if (-not $seen.Add($entry.path)) { throw 'Duplicate file in a distribution inventory.' }
         Add-ExpectedFile -Path ($Prefix + $entry.path) -Sha256 $entry.sha256 -Size $entry.size
     }
+    if ($AsManifest) { return $data }
     return $data.version
 }
 
 $expected = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::OrdinalIgnoreCase)
+$nativeCli = $PSBoundParameters.ContainsKey('NativeCliManifest')
 if ($PSCmdlet.ParameterSetName -eq 'Stage') {
-    $hostPublications = [ordered]@{ Deifinu = $AppPublish; 'deifinu-cli' = $CliPublish }
+    $hostPublications = [ordered]@{ Deifinu = $AppPublish }
+    if ($nativeCli) {
+        . (Join-Path $PSScriptRoot 'native-publish-inputs.ps1')
+        # Keep the verified revision and file digests bound to the same manifest.
+        $manifest = Get-Item -LiteralPath $NativeCliManifest -Force
+        $manifestStream = $manifest.OpenRead()
+        try {
+            & (Join-Path $PSScriptRoot 'verify-native-cli.ps1') -CliPublish $CliPublish -NativeCliManifest $manifest.FullName -Payload $Payload
+            $native = Read-DistributionInventory -Path $manifest.FullName -AsManifest
+        } finally { $manifestStream.Dispose() }
+    } else {
+        $hostPublications['deifinu-cli'] = $CliPublish
+    }
     foreach ($hostName in $hostPublications.Keys) {
         $folder = $hostPublications[$hostName]
         $hostDataFiles = @("$hostName.deps.json", "$hostName.runtimeconfig.json")
         if ($hostName -ceq 'Deifinu') {
             $hostDataFiles += @('Microsoft.Web.WebView2.Core.xml', 'Microsoft.Web.WebView2.WinForms.xml', 'Microsoft.Web.WebView2.Wpf.xml')
         }
-        foreach ($file in Get-DistributionFiles $folder) {
+        $hostFiles = @(Get-DistributionFiles $folder)
+        if ($nativeCli) { Assert-NativeAppPublish $folder @($hostFiles | ForEach-Object path) }
+        foreach ($file in $hostFiles) {
             if ($file.path -match '^(?:wwwroot/|worker/|worker\.lock$)') { continue }
             if ($file.path -match '^(?:guide(?:/|$)|LICENSE$|THIRD-PARTY-NOTICES\.txt$)') {
                 throw "Unexpected publish entry belonging to another distribution source: '$($file.path)'."
@@ -136,11 +153,27 @@ if ($PSCmdlet.ParameterSetName -eq 'Stage') {
             if ($file.path -notmatch '\.(?:exe|dll)$' -and $file.path -cnotin $hostDataFiles) {
                 throw "Unexpected file in $hostName publish: '$($file.path)'."
             }
+            if ($nativeCli -and $file.path -ceq 'Deifinu.exe') {
+                $desktop = [IO.File]::OpenRead($file.fullName)
+                try {
+                    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($file.fullName)
+                    if ($info.ProductVersion -cne "$($native.version)+$($native.revision)") {
+                        throw 'The desktop executable does not identify the native CLI version and revision.'
+                    }
+                    $size = $desktop.Length
+                    $digest = (Get-FileHash -InputStream $desktop -Algorithm SHA256).Hash.ToLowerInvariant()
+                    Add-ExpectedFile $file.path $digest $size
+                } finally { $desktop.Dispose() }
+                continue
+            }
             Add-ExpectedFile $file.path (Get-Digest $file.fullName) $file.size
         }
     }
 
     $version = Read-DistributionInventory $ViewerInventory 'wwwroot/'
+    if ($nativeCli -and $native.version -cne $version) {
+        throw 'The native CLI and viewer belong to different package versions.'
+    }
     $runtime = Get-Content -LiteralPath (Join-Path $AppPublish 'Deifinu.runtimeconfig.json') -Raw |
         ConvertFrom-Json -AsHashtable
     $switch = $runtime.runtimeOptions.configProperties['Deifinu.PublicUpdates']
@@ -182,15 +215,23 @@ if ($PSCmdlet.ParameterSetName -eq 'Stage') {
     }
 }
 
+# The Rust worker loader requires exact names from worker.lock. Inventory
+# replay has no manifest argument, so identify the standalone CLI by its files.
+$exactWorkerPaths = $nativeCli -or ($PSCmdlet.ParameterSetName -eq 'Verify' -and
+    $expected.ContainsKey('deifinu-cli.exe') -and -not $expected.ContainsKey('deifinu-cli.dll'))
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 foreach ($file in Get-DistributionFiles $Payload) {
     Assert-DistributionBinary -Path $file.fullName -RelativePath $file.path
     $checkPersonalPaths = $file.path -match '(?:^|/)(?:Deifinu(?:[.-][^/]+)?|deifinu-cli)\.dll$|\.(?:json|txt|xml|config|html|js|css|md)$'
+    if ($nativeCli -and $file.path -ieq 'deifinu-cli.exe') { $checkPersonalPaths = $true }
     $finding = Test-PrivateContent $file.fullName $checkPersonalPaths
     if ($finding) { throw "$finding in distribution file '$($file.path)'." }
 
     if (-not $expected.ContainsKey($file.path)) { throw "Unexpected distribution file '$($file.path)'." }
     $entry = $expected[$file.path]
+    if ($exactWorkerPaths -and $file.path -match '^worker(?:/|\.lock$)' -and -not $entry.path.Equals($file.path)) {
+        throw "Worker path casing mismatch: expected '$($entry.path)', found '$($file.path)'."
+    }
     if (($entry.size -ne -1 -and $entry.size -ne $file.size) -or (Get-Digest $file.fullName) -cne $entry.sha256) {
         throw "Distribution content mismatch for '$($entry.path)'."
     }

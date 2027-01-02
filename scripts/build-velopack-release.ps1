@@ -9,6 +9,11 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+if ($Context.PSObject.Properties['NativeCliManifest'] -or
+    ($Context -is [Collections.IDictionary] -and $Context.Contains('NativeCliManifest'))) {
+    throw 'Native CLI staging cannot create Velopack releases.'
+}
+
 function Get-PackDigest([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
