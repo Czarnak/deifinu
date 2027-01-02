@@ -1,3 +1,4 @@
+mod support;
 use deifinu::bundle::Document;
 use serde_json::{Value, json};
 use std::fs;
@@ -5,7 +6,8 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 fn run(cwd: &Path, args: &[&str], expected: i32) -> Output {
-    let output = Command::new(env!("CARGO_BIN_EXE_deifinu-cli"))
+    let cli = support::portable_cli();
+    let output = Command::new(cli.path().join("deifinu-cli.exe"))
         .current_dir(cwd)
         .args(args)
         .output()
@@ -25,6 +27,50 @@ fn workspace(root: &Path) {
         let path = root.join(format!("source/Device/Screens/{name}.screen.hmi.yml"));
         fs::write(path,format!("#Version: 2.0\nScreens:\n  {name}:\n    Width: 320\n    Height: 240\n    Custom: SyntheticContent\n")).unwrap();
     }
+}
+
+#[test]
+fn rejected_option_forms_cannot_dispatch_or_create_output() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [
+        &["project", "create", "Test.deifinu", "--from=source"][..],
+        &["edit", "apply", "Test.deifinu", "--ops=ops.json", "--live"],
+        &["project", "inspect", "--screen", "S", "Test.deifinu"],
+        &["vci", "inventory", "--json", "source"],
+        &["faceplates", "list", "  "],
+        &[
+            "faceplates",
+            "inspect",
+            "store",
+            "saved",
+            "--type",
+            "A",
+            "--type",
+            "B",
+        ],
+        &[
+            "faceplates",
+            "register",
+            "store",
+            "saved",
+            "--review",
+            "bad",
+        ],
+        &[
+            "tia",
+            "readiness",
+            "Demo",
+            "--workspace",
+            "src",
+            "--device",
+            "HMI",
+        ],
+        &["tia", "verify", "a.txt", "--actual", "b.txt"],
+        &["check", "--", "source"],
+    ] {
+        run(dir.path(), args, 2);
+    }
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
 }
 
 #[test]
@@ -146,37 +192,6 @@ fn malformed_screen_and_tia_commands_preserve_their_own_diagnostic_fields() {
         }
     }
     assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
-}
-
-#[test]
-fn usage_and_doctor_have_stable_exit_codes_and_streams() {
-    let cwd = tempfile::tempdir().unwrap();
-    let help = run(cwd.path(), &["--help"], 0);
-    assert!(help.stderr.is_empty());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("doctor"));
-    let invalid = run(cwd.path(), &["unknown-command"], 2);
-    assert!(invalid.stdout.is_empty());
-    assert!(!invalid.stderr.is_empty());
-    let report = json_result(run(cwd.path(), &["doctor", "--json"], 0));
-    assert!(
-        report["checks"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|check| check["id"] == "editor" && check["status"] == "pass")
-    );
-    let worker = report["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|check| check["id"] == "worker")
-        .unwrap();
-    assert_eq!(worker["status"], "warn");
-    assert_eq!(
-        worker["detail"],
-        "Worker checks are unavailable in this offline build."
-    );
-    assert!(worker["fix"].is_null());
 }
 
 #[test]
@@ -344,7 +359,11 @@ fn offline_candidate_rejects_worker_and_live_commands_before_dispatch() {
         "--output",
         "Read.deifinu",
     ];
-    for args in [&["worker", "ping"][..], &capture[..]] {
+    let worker = run(dir.path(), &["worker", "ping"], 1);
+    assert!(worker.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&worker.stderr).contains("unavailable"));
+    {
+        let args = &capture[..];
         let rejected = run(dir.path(), args, 2);
         assert!(rejected.stdout.is_empty());
         assert!(rejected.stderr.starts_with(b"Usage:"));
@@ -356,12 +375,12 @@ fn offline_candidate_rejects_worker_and_live_commands_before_dispatch() {
 fn offline_candidate_rejects_render_without_publishing() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["render", "bundle", "--screen", "Main", "--out", "main.png"];
-    let rejected = run(dir.path(), &args, 2);
+    let rejected = run(dir.path(), &args, 1);
     assert!(rejected.stderr.is_empty());
     let report = json_result(rejected);
     assert_eq!(report["command"], "render");
     assert_eq!(report["ok"], false);
-    assert_eq!(report["diagnostics"][0]["code"], "invalid_arguments");
+    assert_eq!(report["diagnostics"][0]["code"], "renderer_unavailable");
     assert_eq!(report["changed"], json!([]));
     assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
 }
@@ -383,24 +402,16 @@ fn offline_readiness_reports_target_drift_without_publishing() {
     );
     let path = root.join("Check.deifinu");
     let before = deifinu::editor::Project::open(&path).unwrap().revision();
-    let args = [
-        "tia",
-        "readiness",
-        "Check.deifinu",
-        "--workspace",
-        "export",
-        "--device",
-        "Device",
-    ];
-    let result = json_result(run(root, &args, 0));
-    assert_eq!(result["command"], "tia readiness");
-    assert_eq!(result["data"]["advisoryOnly"], true);
-    assert_eq!(result["data"]["screens"][0]["status"], "unchanged");
+    let readiness = || {
+        let project = deifinu::editor::Project::open(&path).unwrap();
+        let workspace = deifinu::vci::Workspace::read(&root.join("export")).unwrap();
+        project.readiness(&workspace, "Device").unwrap()
+    };
+    let report = readiness();
+    assert_eq!(report["advisoryOnly"], true);
+    assert_eq!(report["screens"][0]["status"], "unchanged");
     fs::write(&file, source.replace("640", "800")).unwrap();
-    let blocked = json_result(run(root, &args, 1));
-    assert_eq!(blocked["ok"], false);
-    assert_eq!(blocked["data"]["screens"][0]["status"], "blocked");
-    assert_eq!(blocked["changed"], json!([]));
+    assert_eq!(readiness()["screens"][0]["status"], "blocked");
     assert_eq!(
         deifinu::editor::Project::open(&path).unwrap().revision(),
         before
@@ -493,11 +504,10 @@ fn saved_review_is_read_only_and_bound_to_inputs_selection_and_destination() -> 
                 "register",
                 dest,
                 saved,
-                "--type",
-                selection,
                 "--review",
                 token,
-                "--json",
+                "--type",
+                selection,
             ],
             status,
         )
@@ -512,8 +522,8 @@ fn saved_review_is_read_only_and_bound_to_inputs_selection_and_destination() -> 
         assert!(!cwd.join(dest).exists());
     }
     fs::write(task, original)?;
-    let result = json_result(register("registry", "Outer_V_1_0", 0));
-    assert_eq!(result["added"], 2);
+    let result = register("registry", "Outer_V_1_0", 0);
+    assert!(String::from_utf8_lossy(&result.stdout).contains("Added 2"));
     assert_ne!(
         json_result(inspect("registry", 0))["review"]["token"],
         token

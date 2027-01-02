@@ -1,6 +1,5 @@
 //! Offline editing commands use contract 1.0 JSON on stdout.
 use anyhow::{Context, Result, ensure};
-use clap::Subcommand;
 use deifinu::{
     batch::{self, Plan},
     bundle::array,
@@ -13,63 +12,48 @@ use std::path::{Path, PathBuf};
 
 const SUFFIX: &str = ".screen.hmi.yml";
 
-#[derive(Subcommand)]
 pub enum EditorCommand {
     /// Create or inspect a local editable project.
-    #[command(subcommand)]
     Project(ProjectCommand),
     /// Edit an offline project or a standalone screen package.
-    #[command(subcommand)]
     Edit(EditCommand),
     /// Compare retained source files with the original TIA baseline.
     Diff {
         project: PathBuf,
-        #[arg(long)]
         screen: Option<String>,
     },
     /// Check a project or a single screen before import.
     Check {
         path: PathBuf,
-        #[arg(long)]
         screen: Option<String>,
     },
     /// Show supported properties and events.
-    #[command(subcommand)]
     Describe(DescribeCommand),
     /// Compare a project or single screen with exported files offline.
-    #[command(subcommand)]
     Tia(TiaCommand),
 }
 
-#[derive(Subcommand)]
 pub enum ProjectCommand {
     /// Create a new .deifinu directory, optionally from a bundle or VCI folder.
     Create {
         project: PathBuf,
-        #[arg(long)]
         from: Option<PathBuf>,
     },
     /// List screens, items, captured resources, and package hashes.
     Inspect {
         project: PathBuf,
-        #[arg(long)]
         screen: Option<String>,
-        #[arg(long,value_parser=["screens","objects","tags","faceplates","scripts","lists","graphics"])]
         kind: Option<String>,
     },
 }
 
-#[derive(Subcommand)]
 pub enum EditCommand {
     /// Apply one batch atomically, or preview it without saving.
     Apply {
         project: PathBuf,
-        #[arg(long)]
         ops: PathBuf,
-        #[arg(long)]
         dry_run: bool,
         /// Target the open desktop editor. Live Link is unavailable in this build.
-        #[arg(long)]
         live: bool,
     },
     /// Restore the previous batch if its files have not since changed.
@@ -77,36 +61,18 @@ pub enum EditCommand {
     /// Preview or write an edited copy in a new directory.
     ScreenFile {
         source: PathBuf,
-        #[arg(long)]
         ops: PathBuf,
-        #[arg(long, required_unless_present = "dry_run", conflicts_with = "dry_run")]
         out: Option<PathBuf>,
-        #[arg(long)]
         dry_run: bool,
     },
 }
 
-#[derive(Subcommand)]
 pub enum DescribeCommand {
     ItemType { item_type: String },
 }
 
-#[derive(Subcommand)]
 pub enum TiaCommand {
-    /// Compare saved screen packages with a fresh VCI export. Advisory only.
-    Readiness {
-        project: PathBuf,
-        #[arg(long)]
-        workspace: PathBuf,
-        /// Device path in the VCI workspace, including PC software where applicable.
-        #[arg(long)]
-        device: String,
-    },
-    Verify {
-        expected: PathBuf,
-        #[arg(long)]
-        actual: PathBuf,
-    },
+    Verify { expected: PathBuf, actual: PathBuf },
 }
 
 #[derive(Default)]
@@ -120,7 +86,8 @@ struct Report {
 impl Report {
     fn failure(code: &str, message: &str) -> Self {
         Self {
-            diagnostics: vec![json!({"code":code,"severity":"error","message":message})],
+            diagnostics: vec![json!({"severity":"error","code":code,"message":message,
+                "screen":null,"item":null,"property":null,"value":null,"suggestion":null})],
             ..Self::default()
         }
     }
@@ -199,7 +166,7 @@ fn valid_batch(ops: &Value) -> bool {
 }
 
 impl EditorCommand {
-    pub fn run(self) -> Result<bool> {
+    pub fn run(self, output_check: Result<()>) -> Result<bool> {
         let command = match &self {
             Self::Project(ProjectCommand::Create { .. }) => "project create",
             Self::Project(ProjectCommand::Inspect { .. }) => "project inspect",
@@ -209,10 +176,9 @@ impl EditorCommand {
             Self::Diff { .. } => "diff",
             Self::Check { .. } => "check",
             Self::Describe(_) => "describe item-type",
-            Self::Tia(TiaCommand::Readiness { .. }) => "tia readiness",
             Self::Tia(TiaCommand::Verify { .. }) => "tia verify",
         };
-        let report = self.execute().unwrap_or_else(|error| {
+        let report = self.execute(output_check).unwrap_or_else(|error| {
             let code = if command == "tia verify" {
                 "tia_verify_failed"
             } else {
@@ -237,10 +203,11 @@ impl EditorCommand {
         Ok(ok)
     }
 
-    fn execute(self) -> Result<Report> {
+    fn execute(self, output_check: Result<()>) -> Result<Report> {
         let mut report = Report::default();
         match self {
             Self::Project(ProjectCommand::Create { project, from }) => {
+                output_check?;
                 editor::create(&project, from.as_deref())?;
                 let project = Project::open(&project)?;
                 report.data = json!({"path":project.root(),"name":project.name(),"screens":project.screens().len()});
@@ -329,12 +296,21 @@ impl EditorCommand {
                         "Choose a .screen.hmi.yml file.",
                     ));
                 }
-                return Report::from_plan(
-                    batch::screen_file(&source, &ops, out.as_deref())?,
-                    None,
-                    dry_run,
-                    &ops,
-                );
+                // Validate the batch first and preserve its hash if publication was refused.
+                let destination = if output_check.is_ok() {
+                    out.as_deref()
+                } else {
+                    None
+                };
+                let plan = batch::screen_file(&source, &ops, destination)?;
+                if plan.success()
+                    && let Err(error) = output_check
+                {
+                    let mut failure = Report::failure("file_error", &error.to_string());
+                    failure.hash = plan.original_hash;
+                    return Ok(failure);
+                }
+                return Report::from_plan(plan, None, dry_run, &ops);
             }
             Self::Describe(DescribeCommand::ItemType { item_type }) => {
                 report.data = edits::catalogue(&item_type).cloned().unwrap_or_default();
@@ -343,22 +319,6 @@ impl EditorCommand {
                         "unknown_item_type",
                         "Choose a VCI object type from the catalogue, such as HmiButton.",
                     ));
-                }
-            }
-            Self::Tia(TiaCommand::Readiness {
-                project,
-                workspace,
-                device,
-            }) => {
-                let current = Project::open(&project)?;
-                let target = deifinu::vci::Workspace::read(&workspace)?;
-                report.data = current.readiness(&target, &device)?;
-                if !array(&report.data["diagnostics"]).is_empty()
-                    || array(&report.data["screens"])
-                        .iter()
-                        .any(|entry| entry["status"] == "blocked")
-                {
-                    report.diagnostics.push(json!({"code":"comparison_blocked","severity":"error","message":"Review the reported differences and blocked screens. No import was performed."}));
                 }
             }
             Self::Tia(TiaCommand::Verify { expected, actual }) => {

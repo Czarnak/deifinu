@@ -3,25 +3,23 @@
 use serde_json::json;
 use std::ffi::OsString;
 use std::io::{self, Write};
-use std::process::ExitCode;
 
 const USAGE: &str = include_str!("usage.txt");
-const EOL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
+pub(super) const EOL: &str = if cfg!(windows) { "\r\n" } else { "\n" };
 
 fn usage(mut output: impl Write) -> io::Result<()> {
     // The managed literal uses LF internally. WriteLine adds the platform ending.
     write!(output, "{}{EOL}", USAGE.trim_end_matches('\n'))
 }
 
-pub(super) fn help() -> io::Result<ExitCode> {
+pub(super) fn help() -> io::Result<()> {
     usage(io::stdout().lock())?;
-    Ok(ExitCode::SUCCESS)
+    Ok(())
 }
 
-pub(super) fn invalid(args: &[OsString]) -> io::Result<ExitCode> {
+pub(super) fn invalid(args: &[OsString]) -> io::Result<()> {
     let first = args.first().and_then(|v| v.to_str()).unwrap_or_default();
     let second = args.get(1).and_then(|v| v.to_str()).unwrap_or_default();
-    let code = ExitCode::from(2);
     let command = match (first, second) {
         ("check" | "diff" | "render", _) => first.to_owned(),
         ("project", "create" | "inspect")
@@ -35,7 +33,7 @@ pub(super) fn invalid(args: &[OsString]) -> io::Result<ExitCode> {
                     json!({"status":"usageError","code":"invalid-arguments","diagnostics":[]});
                 write!(io::stdout().lock(), "{report}{EOL}")?;
             }
-            return Ok(code);
+            return Ok(());
         }
     };
     let message = match command.as_str() {
@@ -69,5 +67,5 @@ pub(super) fn invalid(args: &[OsString]) -> io::Result<ExitCode> {
         report["data"] = serde_json::Value::Null;
     }
     write!(io::stdout().lock(), "{report}{EOL}")?;
-    Ok(code)
+    Ok(())
 }

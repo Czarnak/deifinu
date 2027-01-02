@@ -50,6 +50,8 @@ fn encode(old: Option<&Vec<u8>>, value: &str) -> Vec<u8> {
 #[derive(Default)]
 pub struct Plan {
     pub changes: Changes,
+    /// Fingerprint of the same input snapshot used to compute a screen edit.
+    pub original_hash: Option<String>,
     pub hash: Option<String>,
     pub diagnostics: Vec<Value>,
     pub series_preview: Option<Value>,
@@ -208,6 +210,7 @@ fn edit(
     plan: &mut Plan,
 ) -> Result<Value> {
     let hash = fingerprint(files, stem)?;
+    plan.original_hash = Some(hash.clone());
     plan.hash = Some(hash.clone());
     if !plan.check(&batch["expectHash"], &hash) {
         return Ok(Value::Null);

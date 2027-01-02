@@ -1,127 +1,70 @@
 mod editor;
+mod outputs;
+pub mod parser;
+#[cfg(windows)]
+mod startup;
 mod usage;
 
 use anyhow::{Context, Result, ensure};
-use clap::{Parser, Subcommand};
 use deifinu::{
     bundle::array,
-    doctor::doctor,
     registry::Registry,
     vci::{self, Workspace},
 };
+use parser::Integration;
 use serde_json::{Value, json};
 use std::ffi::OsString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-#[derive(Parser)]
-#[command(
-    name = "deifinu-cli",
-    no_binary_name = true,
-    disable_help_flag = true,
-    disable_help_subcommand = true,
-    disable_version_flag = true
-)]
-struct Cli {
-    #[command(subcommand)]
-    command: Command,
-}
-
-#[derive(Subcommand)]
 enum Command {
-    /// Check the local platform and offline editor.
-    Doctor {
-        #[arg(long)]
-        json: bool,
-    },
-    /// Inspect an exported SIMATIC SD workspace or create a portable bundle.
-    #[command(subcommand)]
+    Doctor { json: bool },
     Vci(Vci),
-    /// Inspect graphics in a compiled WinCC Unified device.
-    #[command(subcommand)]
     Graphics(Graphics),
-    /// Manage a local registry of decoded faceplates.
-    #[command(subcommand)]
     Faceplates(Faceplates),
-    #[command(flatten)]
     Editor(editor::EditorCommand),
+    Integration(Integration),
 }
 
-#[derive(Subcommand)]
 enum Vci {
-    /// Report counts and diagnostics without changing the workspace.
     Inventory {
         workspace: PathBuf,
-        #[arg(long)]
         json: bool,
     },
-    /// Write all screens or a selection and its dependencies to a new path.
     Bundle {
         workspace: PathBuf,
         destination: PathBuf,
-        /// Screen name or relative path. Repeat to select multiple screens.
-        #[arg(long)]
-        screen: Vec<String>,
-        /// Omit an automatically selected screen.
-        #[arg(long, requires = "screen")]
-        exclude: Vec<String>,
-        #[arg(long)]
-        registry: Option<PathBuf>,
-        /// Write a ZIP archive to a new .deifinu file.
-        #[arg(long)]
-        zip: bool,
-        /// Use the VCI files alone, without a Saved compile.
-        #[arg(long, conflicts_with = "compiled")]
-        vci_only: bool,
-        /// Include supported resources from a local I/<id>/Saved compile.
-        #[arg(long)]
-        compiled: Option<PathBuf>,
-        /// Confirm this exact offline pair. Freshness remains unverified.
-        #[arg(long, requires = "compiled")]
-        confirm_unverified_compiled: bool,
-        /// Write one JSON result to stdout. Human diagnostics go to stderr.
-        #[arg(long)]
-        json: bool,
+        options: parser::BundleOptions,
     },
 }
 
-#[derive(Subcommand)]
 enum Graphics {
-    /// Count images in an IM/HMI/<device>/<instance>/Saved folder.
     Probe { saved: PathBuf },
 }
 
-#[derive(Subcommand)]
 enum Faceplates {
-    /// Inspect a Saved capture and get a review token without writing.
     Inspect {
         registry: PathBuf,
         saved: PathBuf,
-        #[arg(long = "type")]
         types: Vec<String>,
-        #[arg(long)]
         json: bool,
     },
-    /// Add reviewed compiled definitions after rechecking the inputs.
     Register {
         registry: PathBuf,
         saved: PathBuf,
-        #[arg(long = "type")]
         types: Vec<String>,
-        #[arg(long)]
         review: String,
-        #[arg(long)]
-        json: bool,
+        choices: std::collections::BTreeMap<String, String>,
     },
-    /// Import the definitions and referenced assets from a decoded capture.
-    Add { registry: PathBuf, capture: PathBuf },
-    /// Show entries, content hashes and warnings.
+    Add {
+        registry: PathBuf,
+        capture: PathBuf,
+    },
     List {
         registry: PathBuf,
-        #[arg(long)]
         json: bool,
     },
-    /// Choose a definition for a conflicting contained type.
     Select {
         registry: PathBuf,
         contained_type: String,
@@ -133,39 +76,19 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
 
-fn run_doctor(json: bool) -> bool {
-    let report = doctor();
-    let checks = array(&report["checks"]);
-    if json {
-        println!("{report}");
-    } else {
-        for check in checks {
-            println!(
-                "[{}] {}: {}",
-                text(&check["status"]).to_ascii_uppercase(),
-                text(&check["title"]),
-                text(&check["detail"])
-            );
-            if let Some(fix) = check["fix"].as_str() {
-                println!("       Fix: {fix}");
-            }
-        }
-    }
-    checks.iter().all(|check| check["status"] != "fail")
-}
-
 fn inventory(workspace: &Path, json: bool) -> Result<bool> {
     let report = Workspace::read(workspace)
         .context("Error reading VCI workspace")?
         .inventory();
     let diagnostics = array(&report["diagnostics"]);
     if json {
-        println!("{report}");
+        writeln!(std::io::stdout().lock(), "{report}")?;
     } else {
-        println!(
+        writeln!(
+            std::io::stdout().lock(),
             "Workspace language: {}",
             report["language"].as_str().unwrap_or("(unspecified)")
-        );
+        )?;
         for (label, key) in [
             ("Devices", "devices"),
             ("Screens", "screens"),
@@ -176,37 +99,46 @@ fn inventory(workspace: &Path, json: bool) -> Result<bool> {
             ("Tag tables", "tagTables"),
             ("Global script packages", "globalScripts"),
         ] {
-            println!("{label}: {}", report["inventory"][key]);
+            writeln!(
+                std::io::stdout().lock(),
+                "{label}: {}",
+                report["inventory"][key]
+            )?;
         }
         for issue in diagnostics {
-            eprintln!(
+            writeln!(
+                std::io::stderr().lock(),
                 "Error ({}) in {}: {}",
                 text(&issue["code"]),
                 text(&issue["path"]),
                 text(&issue["message"])
-            );
+            )?;
         }
     }
     Ok(diagnostics.is_empty())
 }
 
 impl Vci {
-    fn run(self) -> Result<bool> {
+    fn run(self, output_check: Result<()>) -> Result<bool> {
         match self {
             Self::Inventory { workspace, json } => inventory(&workspace, json),
             Self::Bundle {
                 workspace,
                 destination,
-                screen,
-                exclude,
-                registry,
-                zip,
-                compiled,
-                confirm_unverified_compiled,
-                json,
-                ..
+                options,
             } => {
+                let parser::BundleOptions {
+                    screen,
+                    exclude,
+                    registry,
+                    zip,
+                    compiled,
+                    confirm_unverified_compiled,
+                    json,
+                    ..
+                } = options;
                 let publish = || -> Result<(PathBuf, serde_json::Value)> {
+                    output_check?;
                     let workspace = Workspace::read(&workspace)?;
                     let registry = registry.as_deref().map(Registry::open).transpose()?;
                     let registry = registry.as_ref().map(|r| r as &dyn vci::Registry);
@@ -225,24 +157,38 @@ impl Vci {
                 match publish() {
                     Ok((path, report)) => {
                         if json {
-                            println!(
+                            writeln!(
+                                std::io::stdout().lock(),
                                 "{}",
                                 json!({"status":"success","destination":path,"graphics":report,"diagnostics":[]})
-                            );
+                            )?;
                         } else {
-                            println!("Bundle written to {}", path.display());
+                            writeln!(
+                                std::io::stdout().lock(),
+                                "Bundle written to {}",
+                                path.display()
+                            )?;
                             if report.is_null() {
-                                println!("Screen-only bundle. No Saved compile was selected.");
+                                writeln!(
+                                    std::io::stdout().lock(),
+                                    "Screen-only bundle. No Saved compile was selected."
+                                )?;
                             } else {
-                                println!(
+                                writeln!(
+                                    std::io::stdout().lock(),
                                     "{} graphics included. User-confirmed pair. Freshness unverified.",
                                     report["written"]
-                                );
+                                )?;
                             }
                         }
                         Ok(true)
                     }
                     Err(error) => {
+                        write!(
+                            std::io::stderr().lock(),
+                            "Error creating VCI bundle: {error:#}{}",
+                            usage::EOL
+                        )?;
                         if json {
                             let failure = if let Some(gaps) =
                                 error.downcast_ref::<deifinu::rdf::Incomplete>()
@@ -251,9 +197,9 @@ impl Vci {
                             } else {
                                 json!({"status":"failure","code":"bundle-failed","diagnostics":[]})
                             };
-                            println!("{failure}");
+                            write!(std::io::stdout().lock(), "{failure}{}", usage::EOL)?;
                         }
-                        Err(error.context("Error creating VCI bundle"))
+                        Ok(false)
                     }
                 }
             }
@@ -274,19 +220,20 @@ impl Faceplates {
                 let review = store.review_saved(&saved, &types)?;
                 if json {
                     let data = json!({"status":"success","review":{"token":review.token(),"definitions":review.candidates(),"diagnostics":review.diagnostics()}});
-                    println!("{data}");
+                    writeln!(std::io::stdout().lock(), "{data}")?;
                 } else {
                     for entry in review.candidates() {
-                        println!(
+                        writeln!(
+                            std::io::stdout().lock(),
                             "{}  {}",
                             text(&entry["containedType"]),
                             text(&entry["contentHash"])
-                        );
+                        )?;
                     }
                     for issue in review.diagnostics() {
-                        eprintln!("{}", text(&issue["message"]));
+                        writeln!(std::io::stderr().lock(), "{}", text(&issue["message"]))?;
                     }
-                    println!("Review token  {}", review.token());
+                    writeln!(std::io::stdout().lock(), "Review token  {}", review.token())?;
                 }
                 return Ok(!review.candidates().is_empty());
             }
@@ -295,8 +242,12 @@ impl Faceplates {
                 saved,
                 types,
                 review,
-                json,
+                choices,
             } => {
+                ensure!(
+                    choices.is_empty(),
+                    "Reviewed conflict selection is unavailable in this candidate."
+                );
                 let mut store = Registry::open_external(&registry)?;
                 let current = store.review_saved(&saved, &types)?;
                 ensure!(
@@ -304,29 +255,31 @@ impl Faceplates {
                     "Review token does not match the capture, type selection or registry."
                 );
                 let result = store.add_reviewed(&current)?;
-                if json {
-                    println!("{result}");
-                } else {
-                    println!("Added {} definitions.", result["added"]);
-                }
+                writeln!(
+                    std::io::stdout().lock(),
+                    "Added {} definitions.",
+                    result["added"]
+                )?;
             }
             Self::Add { registry, capture } => {
                 let mut store = Registry::open(&registry)?;
                 let result = store.add(&capture)?;
-                println!(
+                writeln!(
+                    std::io::stdout().lock(),
                     "Registry {}: {} added, {} already present, {} conflicts.",
                     store.name(),
                     result["added"],
                     result["existing"],
                     result["conflicts"]
-                );
+                )?;
                 let issues = array(&result["diagnostics"]);
                 for issue in issues {
-                    eprintln!(
+                    writeln!(
+                        std::io::stderr().lock(),
                         "Error in {}: {}",
                         text(&issue["path"]),
                         text(&issue["message"])
-                    );
+                    )?;
                 }
                 return Ok(issues.is_empty());
             }
@@ -334,23 +287,30 @@ impl Faceplates {
                 let store = Registry::open(&registry)?;
                 let report = store.list();
                 if json {
-                    println!("{report}");
+                    writeln!(std::io::stdout().lock(), "{report}")?;
                 } else {
                     let entries = array(&report["entries"]);
-                    println!("Registry {}: {} entries.", store.name(), entries.len());
+                    writeln!(
+                        std::io::stdout().lock(),
+                        "Registry {}: {} entries.",
+                        store.name(),
+                        entries.len()
+                    )?;
                     for entry in entries {
-                        println!(
+                        writeln!(
+                            std::io::stdout().lock(),
                             "{}  {}",
                             text(&entry["containedType"]),
                             text(&entry["contentHash"])
-                        );
+                        )?;
                         for issue in array(&entry["warnings"]) {
-                            eprintln!(
+                            writeln!(
+                                std::io::stderr().lock(),
                                 "Warning [{}] {}: {}",
                                 text(&issue["code"]),
                                 text(&issue["path"]),
                                 text(&issue["message"])
-                            );
+                            )?;
                         }
                     }
                 }
@@ -361,7 +321,10 @@ impl Faceplates {
                 content_hash,
             } => {
                 Registry::open(&registry)?.select(&contained_type, &content_hash)?;
-                println!("Selected {contained_type} at {content_hash}.");
+                writeln!(
+                    std::io::stdout().lock(),
+                    "Selected {contained_type} at {content_hash}."
+                )?;
             }
         }
         Ok(true)
@@ -369,48 +332,126 @@ impl Faceplates {
 }
 
 impl Command {
-    fn run(self) -> Result<bool> {
-        match self {
-            Self::Doctor { json } => Ok(run_doctor(json)),
-            Self::Vci(command) => command.run(),
+    fn run(self, data_root: Option<&Path>) -> Result<u8> {
+        let output_check = data_root.map_or(Ok(()), |root| self.check_outputs(root));
+        let success = match self {
+            Self::Doctor { json } => deifinu::doctor::run(json),
+            Self::Integration(operation) => return integration(operation, output_check),
+            Self::Vci(command) => command.run(output_check),
             Self::Graphics(Graphics::Probe { saved }) => {
                 let report =
                     deifinu::rdf::probe(&saved).context("Error probing compiled graphics")?;
-                println!("Device: {}", report.device);
-                println!(
+                writeln!(std::io::stdout().lock(), "Device: {}", report.device)?;
+                writeln!(
+                    std::io::stdout().lock(),
                     "Compiled at: {}",
                     report.compiled_at.as_deref().unwrap_or("(unknown)")
-                );
-                println!("Reader: Native RDF");
-                println!("Images: {}", report.images);
-                println!("Images skipped: {}", report.skipped);
+                )?;
+                writeln!(std::io::stdout().lock(), "Reader: Native RDF")?;
+                writeln!(std::io::stdout().lock(), "Images: {}", report.images)?;
+                writeln!(
+                    std::io::stdout().lock(),
+                    "Images skipped: {}",
+                    report.skipped
+                )?;
                 for issue in report.warnings {
-                    eprintln!("Warning: {issue}");
+                    writeln!(std::io::stderr().lock(), "Warning: {issue}")?;
                 }
                 Ok(true)
             }
-            Self::Faceplates(command) => command.run().context("Error managing faceplate registry"),
-            Self::Editor(command) => command.run(),
-        }
+            Self::Faceplates(command) => output_check
+                .and_then(|()| command.run())
+                .context("Error managing faceplate registry"),
+            Self::Editor(command) => command.run(output_check),
+        }?;
+        Ok(if success { 0 } else { 1 })
     }
 }
 
-fn main() -> ExitCode {
+fn run(data_root: Option<&Path>) -> Result<u8> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if let [flag] = args.as_slice()
         && (flag == "--help" || flag == "-h" || flag == "help")
     {
-        return usage::help().unwrap_or(ExitCode::FAILURE);
+        usage::help()?;
+        return Ok(0);
     }
-    let Ok(cli) = Cli::try_parse_from(&args) else {
-        return usage::invalid(&args).unwrap_or(ExitCode::FAILURE);
+    let Some(command) = parser::parse(&args) else {
+        usage::invalid(&args)?;
+        return Ok(2);
     };
-    match cli.command.run() {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            eprintln!("Error: {error:#}");
-            ExitCode::FAILURE
-        }
+    command.run(data_root)
+}
+
+fn integration(command: Integration, output_check: Result<()>) -> Result<u8> {
+    if let Err(error) = output_check {
+        let report = match command {
+            Integration::Bundle { options, .. } => {
+                write!(
+                    std::io::stderr().lock(),
+                    "Error exporting from TIA Portal: {error}{}",
+                    usage::EOL
+                )?;
+                if !options.json {
+                    return Ok(1);
+                }
+                json!({"status":"failure","code":"live-export-failed","diagnostics":[]})
+            }
+            Integration::Plan { .. } => json!({"contract":"1.0", "command":"tia plan", "ok":false,
+                "changed":[], "hash":null, "diagnostics":[{"severity":"error","code":"tia_plan_failed",
+                "message":error.to_string(),"sourcePath":null}],"data":null}),
+            Integration::Render { .. } => render_error("render_failed", &error.to_string()),
+            _ => return Err(error),
+        };
+        write!(std::io::stdout().lock(), "{report}{}", usage::EOL)?;
+        return Ok(1);
     }
+    let message = match command {
+        Integration::Compile { allow: false, .. } => {
+            "Error: compile rewrites the device's compiled output in the project folder. Pass --allow-project-changes to run it."
+        }
+        Integration::Probe { allow: false, .. } => {
+            "Error: probe-defaults creates and deletes a screen, which leaves the project modified. Run it only in a disposable project, and pass --allow-project-changes."
+        }
+        Integration::Render { .. } => {
+            let report = render_error(
+                "renderer_unavailable",
+                "Run the CLI from a Deifinu installation with the desktop renderer.",
+            );
+            write!(std::io::stdout().lock(), "{report}{}", usage::EOL)?;
+            return Ok(1);
+        }
+        _ => anyhow::bail!("This operation is unavailable in the offline CLI candidate."),
+    };
+    write!(std::io::stderr().lock(), "{message}{}", usage::EOL)?;
+    Ok(2)
+}
+
+fn render_error(code: &str, message: &str) -> Value {
+    json!({"contract":"1.0","command":"render","ok":false,
+        "changed":[],"hash":null,"diagnostics":[{"severity":"error","code":code,
+        "message":message,"screen":null,"item":null,"property":null,"value":null,
+        "suggestion":null}],"data":null})
+}
+
+fn main() -> ExitCode {
+    #[cfg(windows)]
+    let session = match startup::Session::enter() {
+        Ok(session) => session,
+        Err(message) => {
+            let _ = writeln!(std::io::stderr().lock(), "{message}\r");
+            return ExitCode::FAILURE;
+        }
+    };
+    #[cfg(windows)]
+    let data_root = Some(session.data_root.as_path());
+    #[cfg(not(windows))]
+    let data_root = None;
+    let code = run(data_root).unwrap_or_else(|error| {
+        let _ = writeln!(std::io::stderr().lock(), "Error: {error:#}");
+        1
+    });
+    #[cfg(windows)]
+    session.finish(code);
+    code.into()
 }

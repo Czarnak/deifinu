@@ -10,7 +10,9 @@ runtime. For the managed reference, use the Release app and CLI publish settings
 `scripts/pack.ps1`, merge the two into a fresh `current` directory with
 `scripts/merge-published-hosts.ps1` and place an empty `.portable` file in the parent directory.
 This keeps logs and installation activity outside the immutable payload. For a self-contained Rust
-candidate, copy the release executable into a clean directory, separate from the Cargo build tree.
+candidate, copy the release executable into its own fresh `current` directory and create
+another empty `.portable` file in the parent of that directory. Use separate roots for
+the two hosts so settings, logs, workspace cleanup and update coordination stay isolated.
 
 ```powershell
 node --test tests/contracts/cli/contract.test.mjs

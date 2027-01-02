@@ -1,11 +1,13 @@
 //! Exercise the real CLI and native Rust editor using only synthetic inputs.
+mod support;
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 fn run(root: &Path, arguments: &[&str], success: bool) -> Value {
-    let output = Command::new(env!("CARGO_BIN_EXE_deifinu-cli"))
+    let cli = support::portable_cli();
+    let output = Command::new(cli.path().join("deifinu-cli.exe"))
         .current_dir(root)
         .args(arguments)
         .output()
@@ -90,6 +92,38 @@ fn standalone_copy_and_verification_leave_the_input_untouched() {
         true,
     );
     assert_eq!(copied["changed"], json!([source]));
+    #[cfg(windows)]
+    {
+        let cli = support::portable_cli();
+        let refused = cli.path().join("data/workspaces/refused");
+        let attempt = |ops: &Value| {
+            fs::write(root.join("guard.json"), ops.to_string()).unwrap();
+            let result = Command::new(cli.path().join("deifinu-cli.exe"))
+                .current_dir(root)
+                .args([
+                    "edit",
+                    "screen-file",
+                    source,
+                    "--ops",
+                    "guard.json",
+                    "--out",
+                ])
+                .arg(&refused)
+                .output()
+                .unwrap();
+            assert_eq!(result.status.code(), Some(1));
+            assert!(!refused.exists());
+            serde_json::from_slice::<Value>(&result.stdout).unwrap()
+        };
+        let mut stale = operation.clone();
+        stale["expectHash"] = json!("0".repeat(64));
+        let original = attempt(&stale);
+        assert_eq!(original["diagnostics"][0]["code"], "stale_hash");
+        assert_ne!(original["hash"], copied["hash"]);
+        let failure = attempt(&operation);
+        assert_eq!(failure["diagnostics"][0]["code"], "file_error");
+        assert_eq!(failure["hash"], original["hash"]);
+    }
     assert_eq!(fs::read_to_string(root.join(source)).unwrap(), content);
     run(
         root,
