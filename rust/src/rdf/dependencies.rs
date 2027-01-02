@@ -323,8 +323,25 @@ impl Walker<'_> {
         if self.gaps.len() >= MAX_GAPS {
             return;
         }
-        let props = &node["properties"];
-        let kind = text(&node["objectType"]);
+        self.visit_properties(
+            &node["properties"],
+            text(&node["objectType"]),
+            converters,
+            location,
+        );
+        for child in array(&node["children"]) {
+            self.visit(
+                child,
+                converters,
+                &format!("{location}/{}", text(&child["name"])),
+            );
+        }
+    }
+
+    fn visit_properties(&mut self, props: &Value, kind: &str, converters: &Value, location: &str) {
+        if self.gaps.len() >= MAX_GAPS {
+            return;
+        }
         for property in ["Graphic", "AlternateGraphic"] {
             self.candidate(property, field(props, property), location, None);
         }
@@ -353,12 +370,27 @@ impl Walker<'_> {
                 }
             }
         }
-        for child in array(&node["children"]) {
-            self.visit(
-                child,
-                converters,
-                &format!("{location}/{}", text(&child["name"])),
-            );
+        // Projection moves one group into children. A retained Items or Layers
+        // mapping can still carry dependencies even when it is not rendered.
+        for group in ["Layers", "Items"] {
+            if let Some(children) = props[group].as_object() {
+                for (name, child) in children {
+                    if child.is_object() {
+                        self.visit_properties(
+                            child,
+                            text(field(child, "ObjectType")),
+                            converters,
+                            &format!("{location}/{name}"),
+                        );
+                    } else {
+                        self.gap(
+                            "unverified-dependency",
+                            location,
+                            format!("A {group} entry is unreadable."),
+                        );
+                    }
+                }
+            }
         }
     }
 

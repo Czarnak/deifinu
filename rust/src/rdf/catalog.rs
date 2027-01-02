@@ -149,8 +149,12 @@ pub(super) fn roots(file: &[u8], main: bool, start: Instant) -> Result<Vec<Recor
         start,
     };
     ensure!(
-        reader.read(13)? == b"RDF\0\x15\x00\x02\x01\x0a\x09\x00\x00\x00",
-        "Invalid or unsupported RDF container."
+        reader.read(4)? == b"RDF\0",
+        "RDF file signature is invalid."
+    );
+    ensure!(
+        reader.read(9)? == b"\x15\x00\x02\x01\x0a\x09\x00\x00\x00",
+        "RDF file uses an unsupported container layout."
     );
     reader.byte()?; // Varies across compiles.
     ensure!(

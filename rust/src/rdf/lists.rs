@@ -107,8 +107,9 @@ pub(super) fn project(
     }
     let mut result = json!({"schemaVersion":"0.4","textLists":{},"graphicLists":{}});
     let mut remaining = 16 * MIB;
-    if let Some(data) = text {
-        let library = read(data, TEXT, start)?;
+    if let Some(data) = text
+        && let Some(library) = project_library(data, TEXT, start, warnings)?
+    {
         let collections = library.text_collections();
         let pages = localized::read(files, Some(&collections), start)?;
         mapping::attach(
@@ -121,8 +122,9 @@ pub(super) fn project(
             warnings,
         )?;
     }
-    if let Some(data) = graphic {
-        let library = read(data, GRAPHIC, start)?;
+    if let Some(data) = graphic
+        && let Some(library) = project_library(data, GRAPHIC, start, warnings)?
+    {
         let images = mapping::graphic_keys(graphics);
         mapping::attach(
             library,
@@ -155,12 +157,45 @@ fn table<'a>(record: &catalog::Record<'a>, minimum: usize) -> Result<(catalog::R
     Ok((table, count))
 }
 
-fn read(data: &[u8], kind: u32, start: Instant) -> Result<Library> {
+fn list_roots(data: &[u8], kind: u32, start: Instant) -> Result<Vec<catalog::Record<'_>>> {
     let roots = catalog::roots(data, false, start)?;
     ensure!(
         roots.iter().all(|r| r.kind == kind),
-        "Unexpected root in RDF list library."
+        "The RDF list file contains an unexpected root catalog."
     );
+    ensure!(
+        roots.iter().all(|r| r.layout == 0x02180014),
+        "RDF root catalog {kind} uses an unsupported layout."
+    );
+    Ok(roots)
+}
+
+// Keep independent catalogs usable. A required list that was lost here is
+// diagnosed by dependency validation. Never suppress time or row limits.
+fn project_library(
+    data: &[u8],
+    kind: u32,
+    start: Instant,
+    warnings: &mut Vec<ListWarning>,
+) -> Result<Option<Library>> {
+    match list_roots(data, kind, start) {
+        Ok(roots) => read_collections(roots, kind, start).map(Some),
+        Err(error) => {
+            check(start)?;
+            warnings.push(ListWarning {
+                code: "list-catalog-invalid",
+                message: error.to_string(),
+            });
+            Ok(None)
+        }
+    }
+}
+
+fn read(data: &[u8], kind: u32, start: Instant) -> Result<Library> {
+    read_collections(list_roots(data, kind, start)?, kind, start)
+}
+
+fn read_collections(roots: Vec<catalog::Record<'_>>, kind: u32, start: Instant) -> Result<Library> {
     let mut library = Library::default();
     let mut slots = 0;
     for root in roots {

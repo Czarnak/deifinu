@@ -357,6 +357,46 @@ fn list_names_cannot_capture_numeric_or_prefixed_references() -> Result<()> {
 }
 
 #[test]
+fn malformed_catalog_preserves_the_other_library_and_reports_the_error() -> Result<()> {
+    let images = json!({"graphics":[{"id":7,"name":"Marker"}]});
+    for (broken, missing, retained) in [
+        (TEXT_FILE, "textLists", "graphicLists"),
+        (GRAPHIC_FILE, "graphicLists", "textLists"),
+    ] {
+        let mut files = fixture()?;
+        files.insert(broken.to_owned(), b"unsupported list catalog".to_vec());
+        let (value, warnings) = run(&files, &images)?;
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "list-catalog-invalid");
+        assert_eq!(warnings[0].message, "RDF file signature is invalid.");
+        assert_eq!(value[missing], json!({}));
+        assert_eq!(value[retained].as_object().unwrap().len(), 1);
+    }
+    if let Some(expired) = Instant::now().checked_sub(Duration::from_secs(31)) {
+        assert!(project_library(b"invalid", TEXT, expired, &mut vec![]).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn unsupported_root_layout_invalidates_the_entire_list_catalog() -> Result<()> {
+    let mut files = fixture()?;
+    let mut data = library(
+        &files[TEXT_FILE],
+        &[(47, vec![]), (473, vec![list(12, 0, &[(0, 42, &[1])])])],
+    );
+    files.insert(TEXT_FILE.into(), data.clone());
+    assert_eq!(run(&files, &Value::Null)?.0["textLists"]["Mode"]["id"], 12);
+    // Break the first root layout while preserving all framing and the second root.
+    data[41 + 2 * 12 + 3] ^= 1;
+    files.insert(TEXT_FILE.into(), data);
+    let (value, warnings) = run(&files, &json!({"graphics":[{"id":7,"name":"Marker"}]}))?;
+    assert_eq!(value["textLists"], json!({}));
+    assert_eq!(warnings[0].code, "list-catalog-invalid");
+    Ok(())
+}
+
+#[test]
 fn rejects_malformed_catalog_bounds_or_exhausted_clock() -> Result<()> {
     let mut files = fixture()?;
     if let Some(expired) = Instant::now().checked_sub(Duration::from_secs(31)) {

@@ -24,6 +24,28 @@ fn gaps(doc: &Document, catalog: &Value) -> Vec<Value> {
 }
 
 #[test]
+fn list_validation_includes_retained_items_and_layers_outside_the_view_tree() {
+    let field = json!({"ObjectType":"HmiSymbolicIOField","ResourceList":"list-17"});
+    let (mut doc, catalog) = view(json!({"Layers":{"Extra":{"Items":{"Field":field}}}}));
+    doc.screens[0]["root"]["properties"]["Items"] = json!({"Direct":field,"Broken":42});
+    let issues = gaps(&doc, &catalog);
+    assert_eq!(issues.len(), 3);
+    for location in ["View/Direct", "View/Main/Item/Extra/Field"] {
+        assert!(
+            issues
+                .iter()
+                .any(|issue| issue["code"] == "required-text-list"
+                    && text(&issue["message"]).starts_with(location))
+        );
+    }
+    assert!(
+        issues
+            .iter()
+            .any(|issue| issue["code"] == "unverified-dependency")
+    );
+}
+
+#[test]
 fn excluded_targets_and_catalog_diagnostics_block_only_compiled_selection() {
     let (mut doc, mut catalog) = view(json!({"ObjectType":"HmiScreenWindow","Screen":"Target"}));
     catalog["screens"][0]["dependencies"] = json!([{"path":TARGET,"reason":"Screen window"}]);
