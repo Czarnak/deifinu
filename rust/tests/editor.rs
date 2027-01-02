@@ -26,6 +26,39 @@ fn run(root: &Path, arguments: &[&str], success: bool) -> Value {
 }
 
 #[test]
+fn incomplete_graphics_never_allow_a_successful_preview_or_save() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    run(root, &["project", "create", "Lab.deifinu"], true);
+    let project = root.join("Lab.deifinu");
+    let manifest = project.join("bundle.json");
+    let mut bundle: Value = serde_json::from_slice(&fs::read(&manifest).unwrap()).unwrap();
+    bundle["contents"]["graphics"] = json!("graphics/index.json");
+    let original = serde_json::to_vec(&bundle).unwrap();
+    fs::write(&manifest, &original).unwrap();
+    fs::create_dir_all(project.join("graphics")).unwrap();
+    fs::write(
+        project.join("graphics/index.json"),
+        br#"{"graphics":[{"name":"Pump","file":"graphics/pump.svg"}]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("ops.json"),
+        json!({"operations":[{"op":"createScreen","name":"Panel","width":640,"height":360}]})
+            .to_string(),
+    )
+    .unwrap();
+    let apply = ["edit", "apply", "Lab.deifinu", "--ops", "ops.json"];
+    for args in [[&apply[..], &["--dry-run"]].concat(), apply.to_vec()] {
+        let report = run(root, &args, false);
+        assert_eq!(report["diagnostics"][0]["code"], "file_error");
+        assert_eq!(fs::read(&manifest).unwrap(), original);
+        assert!(!project.join("source/Screens/Panel.screen.hmi.yml").exists());
+        assert!(!project.join(".editor/history.json").exists());
+    }
+}
+
+#[test]
 fn projects_support_dry_runs_stale_detection_diffs_and_undo() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

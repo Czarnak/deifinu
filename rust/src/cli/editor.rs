@@ -115,6 +115,7 @@ impl Report {
         };
         if plan.success() {
             if let Some(transaction) = transaction {
+                transaction.require_complete()?;
                 let project = transaction.project();
                 report.changed = plan.paths().into_iter().map(str::to_owned).collect();
                 report.data = json!({"dryRun":dry_run});
@@ -281,7 +282,7 @@ impl EditorCommand {
                 ops,
                 dry_run,
             }) => {
-                let transaction = ProjectEdit::open(&project)?;
+                let transaction = ProjectEdit::open_for_apply(&project)?;
                 let ops = batch_json(&ops)?;
                 if !valid_batch(&ops) {
                     return Ok(Report::failure(

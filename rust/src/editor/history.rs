@@ -342,7 +342,7 @@ pub fn undo(root: &Path) -> Result<Vec<String>> {
     let _lock = journal::lock(&root)?;
     // Let history report a missing guarded working copy as an undo conflict.
     // undo_locked refuses any remaining omission before committing.
-    undo_locked(&Project::snapshot(&root, true)?)
+    undo_locked(&Project::snapshot(&root, super::Capture::CheckSources)?)
 }
 
 impl Project {

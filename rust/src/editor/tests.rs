@@ -15,6 +15,33 @@ fn rename(name: &str, project: &Project) -> Changes {
 }
 
 #[test]
+fn only_edit_planning_can_diagnose_a_missing_graphic_and_it_cannot_publish() -> Result<()> {
+    let (_dir, path) = new_project();
+    let mut manifest: Value = serde_json::from_slice(&fs::read(path.join(MANIFEST))?)?;
+    manifest["contents"]["graphics"] = json!("graphics/index.json");
+    fs::create_dir_all(path.join("graphics"))?;
+    fs::write(path.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+    let index = path.join("graphics/index.json");
+    assert!(ProjectEdit::open_for_apply(&path).is_err());
+    fs::write(
+        &index,
+        br#"{"graphics":[{"name":"Pump","file":"graphics/pump.svg"}]}"#,
+    )?;
+    assert!(ProjectEdit::open(&path).is_err());
+    assert!(Project::open(&path).is_err());
+    let edit = ProjectEdit::open_for_apply(&path)?;
+    assert!(!edit.project().files().contains_key("graphics/pump.svg"));
+    assert!(edit.project().verify_saved().is_err());
+    drop(edit);
+    // A second, mandatory manifest reference cannot be bypassed via the index.
+    manifest["contents"]["resources"] = json!(["graphics/pump.svg"]);
+    fs::write(path.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+    assert!(ProjectEdit::open_for_apply(&path).is_err());
+    assert!(!path.join(HISTORY).exists());
+    Ok(())
+}
+
+#[test]
 fn cli_transaction_keeps_the_writer_lock_from_planning_through_publication() -> Result<()> {
     let (_dir, path) = new_project();
     let edit = ProjectEdit::open(&path)?;
@@ -37,7 +64,7 @@ fn cli_transaction_rejects_a_manifest_replaced_during_snapshot_capture() -> Resu
     let (_dir, path) = new_project();
     let earlier = Project::open(&path)?;
     let external = rename("External", &earlier)[MANIFEST].clone().unwrap();
-    let snapshot = Project::snapshot_with(&path, false, || {
+    let snapshot = Project::snapshot_with(&path, Capture::Complete, || {
         fs::write(path.join(MANIFEST), &external).unwrap();
     });
     assert_eq!(error_code(&snapshot.unwrap_err()), "project_changed");

@@ -129,18 +129,48 @@ pub struct ProjectEdit {
 /// A batch can only be committed against the snapshot used to plan it.
 pub(crate) struct PlanOrigin(std::sync::Weak<Snapshot>);
 
+#[derive(Clone, Copy)]
+enum Capture {
+    Complete,
+    CheckSources,
+    PlanEdit,
+}
+
 impl ProjectEdit {
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_with(path, Capture::Complete)
+    }
+
+    /// Let the typed reference validator report missing or ambiguous graphics.
+    /// Publication still requires a complete snapshot.
+    pub fn open_for_apply(path: &Path) -> Result<Self> {
+        Self::open_with(path, Capture::PlanEdit)
+    }
+
+    fn open_with(path: &Path, mode: Capture) -> Result<Self> {
         let root = absolute(path)?;
         let lock = journal::lock(&root)?;
         Ok(Self {
-            project: Project::capture(&root)?,
+            project: Project::snapshot(&root, mode)?,
             _lock: lock,
         })
     }
 
     pub fn project(&self) -> &Project {
         &self.project
+    }
+
+    /// Once the batch has resolved its typed references, an unrelated missing
+    /// image must prevent success even for a preview or a no-op.
+    pub fn require_complete(&self) -> Result<()> {
+        let snapshot = &self.project.saved;
+        for path in &snapshot.bundle.graphic_assets {
+            ensure!(
+                snapshot.files.contains_key(path),
+                "Missing project file '{path}'."
+            );
+        }
+        Ok(())
     }
 
     pub fn commit(self, plan: &mut crate::batch::Plan) -> Result<()> {
@@ -190,7 +220,7 @@ impl Project {
         let _lock = journal::lock(&root)?;
         // A missing working copy is a removal. Never hand a partially
         // loaded project to an editor or publish it as a new project.
-        Self::snapshot(&root, true)?.diff(selector)
+        Self::snapshot(&root, Capture::CheckSources)?.diff(selector)
     }
 
     pub fn check_at(path: &Path, selector: Option<&str>) -> Result<Vec<Value>> {
@@ -198,18 +228,18 @@ impl Project {
         let _lock = journal::lock(&root)?;
         // Check reports missing sources alongside other preflight diagnostics.
         // A partial snapshot must never escape to an editing operation.
-        Self::snapshot(&root, true)?.check(selector)
+        Self::snapshot(&root, Capture::CheckSources)?.check(selector)
     }
 
     fn capture(root: &Path) -> Result<Self> {
-        Self::snapshot(root, false)
+        Self::snapshot(root, Capture::Complete)
     }
 
-    fn snapshot(root: &Path, allow_removed: bool) -> Result<Self> {
-        Self::snapshot_with(root, allow_removed, || {})
+    fn snapshot(root: &Path, mode: Capture) -> Result<Self> {
+        Self::snapshot_with(root, mode, || {})
     }
 
-    fn snapshot_with(root: &Path, allow_removed: bool, after_read: impl FnOnce()) -> Result<Self> {
+    fn snapshot_with(root: &Path, mode: Capture, after_read: impl FnOnce()) -> Result<Self> {
         let pending = Changes::new();
         let mut files = BTreeMap::new();
         let (bundle, state) = bundle::read_snapshot(root, &mut files)?;
@@ -233,9 +263,12 @@ impl Project {
                     );
                     files.insert(path, version);
                 }
-                None if allow_removed
-                    && bundle.sources.contains(&path)
-                    && !files.contains_key(&path) => {}
+                None if !files.contains_key(&path)
+                    && match mode {
+                        Capture::Complete => false,
+                        Capture::CheckSources => bundle.sources.contains(&path),
+                        Capture::PlanEdit => bundle.graphic_assets.contains(&path),
+                    } => {}
                 None => bail!("Missing project file '{path}'."),
             }
         }

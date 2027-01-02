@@ -41,6 +41,7 @@ pub(super) struct Bundle {
     pub screens: Vec<Screen>,
     pub sources: BTreeSet<String>,
     pub references: BTreeSet<String>,
+    pub graphic_assets: BTreeSet<String>,
 }
 
 fn read_json(
@@ -184,6 +185,7 @@ impl Bundle {
         if manifest["schemaVersion"] == "0.6" {
             validate_links(faceplates, &mut read)?;
         }
+        let mut graphic_assets = BTreeSet::new();
         for key in ["inventory", "graphics", "lists"] {
             if let Some(value) = contents.get(key) {
                 let path = reference(value)?;
@@ -194,16 +196,21 @@ impl Bundle {
                         .as_array()
                         .context("Invalid graphics index.")?
                     {
-                        references.insert(reference(&graphic["file"])?.to_owned());
+                        graphic_assets.insert(reference(&graphic["file"])?.to_owned());
                     }
                 }
             }
         }
+        // Only files referenced exclusively as image assets may be absent
+        // when resolving a typed graphic for an edit diagnostic.
+        graphic_assets.retain(|asset| !references.contains(asset));
+        references.extend(graphic_assets.iter().cloned());
         Ok(Self {
             manifest,
             screens,
             sources,
             references,
+            graphic_assets,
         })
     }
 
