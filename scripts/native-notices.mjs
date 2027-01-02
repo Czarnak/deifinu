@@ -43,6 +43,7 @@ export function standardLibraryText(html) {
   return html.replace(/<a href="(https?:\/\/[^"]+)">([^<]+)<\/a>/g, (_, url, label) => url === label ? url : label + " (" + url + ")")
     .replace(/<[^>]+>/g, "")
     .replace(/&#(\d+);/g, (_, number) => String.fromCodePoint(Number(number)))
+    .replace(/[<>]/g, character => character === "<" ? "&lt;" : "&gt;")
     .replace(/^[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n").trim();
 }
 
