@@ -49,14 +49,13 @@ public sealed partial class HostBridge(
 
     private readonly EditorProjectBridge? _editor = editorOptions is null
         ? null
-        : new EditorProjectBridge(editorOptions, workspaces ?? TemporaryWorkspaceStore.Default, post);
+        : new EditorProjectBridge(editorOptions, workspaces ?? TemporaryWorkspaceStore.Default);
 
     private readonly object _workspaceGate = new();
     private readonly Queue<string> _pendingTiaCancellations = new();
     private TiaLiveBridge? _tia;
     private TiaReadinessOperation? _tiaReadiness;
     private string? _workspaceMethod;
-    private bool _editorBatchPending;
     private int _activeHostRequests;
     private int _activeTiaRequests;
     private bool _restartReserved;
@@ -181,7 +180,7 @@ public sealed partial class HostBridge(
             document = _document;
             if (_disposed || _closeReserved || (intakeRequest && _navigation.HasValue) || delivery is not null &&
                 (delivery.Document != _document ||
-                    delivery.Navigating && (protect || intakeRequest || request.Method == EditorProjectBridge.SetLiveLinkMethod)))
+                    delivery.Navigating && (protect || intakeRequest)))
             {
                 return RpcResponse.Failure(
                     request.Id,
@@ -223,14 +222,6 @@ public sealed partial class HostBridge(
                     DesktopText.Get(
                         _editorChanges.Drafts.Count > 0 ? "EditorImportDrafts" : "EditorImportUnsaved"
                     )
-                );
-            }
-            if (changesWorkspace && _editorBatchPending)
-            {
-                return RpcResponse.Failure(
-                    request.Id,
-                    "editor_busy",
-                    "Wait for the current agent batch to finish."
                 );
             }
             if (changesWorkspace && _workspaceMethod is not null || protect && _pendingLive is not null)
@@ -304,7 +295,7 @@ public sealed partial class HostBridge(
                         && DiagnosticsBridge.IsDiagnosticsMethod(request.Method) =>
                     diagnostics.Handle(request),
                 _ when _editor is not null && EditorProjectBridge.Handles(request.Method) =>
-                    _editor.Handle(request, () => ReserveEditorBatch(document), TrackIntake,
+                    _editor.Handle(request, TrackIntake,
                         EditorProjectBridge.IsDirectImportMethod(request.Method) ? Tia : null),
                 HostMethods.PickVciWorkspace when _vci is not null => _vci.PickWorkspace(request),
                 HostMethods.PickCompiledGraphicsFolder when _vci is not null =>
@@ -567,7 +558,7 @@ public sealed partial class HostBridge(
             {
                 return (null, HostRestartBlocker.TiaOperation);
             }
-            if (_activeHostRequests > 0 || _editorBatchPending || _workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
+            if (_activeHostRequests > 0 || _workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
             {
                 return (null, HostRestartBlocker.HostOperation);
             }

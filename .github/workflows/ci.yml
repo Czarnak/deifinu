@@ -17,7 +17,7 @@ jobs:
   dotnet:
     name: .NET (Windows, reference stubs)
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     env:
       DOTNET_NOLOGO: "1"
       DOTNET_CLI_TELEMETRY_OPTOUT: "1"
@@ -33,9 +33,38 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Setup Node 24 for the embedded UI and producer contract
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
       - name: Test release checks with synthetic assets
         shell: pwsh
         run: ./tests/release/Test-ReleaseDraft.ps1
+
+      - name: Audit the locked Rust dependencies
+        shell: pwsh
+        run: |
+          $scanner = Join-Path $env:RUNNER_TEMP 'osv-scanner.exe'
+          Invoke-WebRequest 'https://github.com/google/osv-scanner/releases/download/v2.3.8/osv-scanner_windows_amd64.exe' -OutFile $scanner
+          if ((Get-FileHash -LiteralPath $scanner).Hash -ne 'CB04E79DD9698A7BC821BBFDDDEC916A416D1409FDA79C927C509D37D00C9716') {
+            throw 'Unexpected OSV-Scanner build.'
+          }
+          & $scanner scan source --lockfile Cargo.lock --offline-vulnerabilities --download-offline-databases
+
+      - name: Check and build the Rust CLI with the repository toolchain
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup show active-toolchain
+          cargo fmt --all --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace -- --test-threads=1
+          cargo build --locked --workspace --release
+          New-Item -ItemType Directory TestResults/cli-build | Out-Null
+          node tests/contracts/cli/identity.mjs record --role candidate --revision $env:GITHUB_SHA --exe target/release/deifinu-cli.exe --out TestResults/cli-build/candidate-build.json
 
       # No TIA Portal on the runner: everything compiles against the committed stubs.
       - name: Build reference stubs
@@ -43,13 +72,6 @@ jobs:
 
       - name: Verify reference stubs
         run: pwsh -NoProfile -File scripts/verify-reference-stubs.ps1 -Configuration Release
-
-      - name: Setup Node 24 for the embedded UI and producer contract
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: "24"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: Install web dependencies
         working-directory: web
@@ -63,7 +85,11 @@ jobs:
         run: node scripts/generate-distribution-notices.mjs web
 
       - name: Build
-        run: dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
+          node tests/contracts/cli/identity.mjs record --role reference --revision $env:GITHUB_SHA --exe src/Deifinu.Cli/bin/Release/net10.0-windows/deifinu-cli.exe --out TestResults/cli-build/reference-build.json
 
       - name: Verify the shipped worker lock
         shell: pwsh
@@ -103,38 +129,13 @@ jobs:
           VSTestResultsDirectory: ${{ github.workspace }}/TestResults
         run: dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build
 
-      - name: Verify the native desktop producer contracts
+      - name: Test the contract runner and executable checks
         shell: pwsh
-        run: |
-          dotnet test tests/Deifinu.Tests/Deifinu.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName~NativeRdfDesktopContractTests' --logger 'trx;LogFileName=native-desktop-producer.trx' --results-directory $env:RUNNER_TEMP
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        run: node --test tests/contracts/cli/contract.test.mjs tests/contracts/cli/faceplates.test.mjs tests/contracts/cli/identity.test.mjs
 
-      - name: Validate compiled producer output against the web schemas
-        working-directory: web
-        env:
-          DEIFINU_CONTRACT_CLI: ${{ github.workspace }}/src/Deifinu.Cli/bin/Release/net10.0-windows/deifinu-cli.dll
-          DEIFINU_REQUIRE_PRODUCER_CONTRACT: "1"
+      - name: Compare both executables with desktop and browser contracts
         shell: pwsh
-        run: |
-          $report = Join-Path $env:RUNNER_TEMP 'producer-contract.json'
-          npm test -- test/producerBundle.contract.test.ts --reporter=default --reporter=json "--outputFile=$report"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Require each producer contract to pass exactly once
-        shell: pwsh
-        run: ./tests/contracts/Test-ProducerReportChecks.ps1 -ReportDirectory $env:RUNNER_TEMP
-
-      - name: Verify browser and CLI project interoperability
-        working-directory: web
-        env:
-          DEIFINU_CONTRACT_CLI: ${{ github.workspace }}/src/Deifinu.Cli/bin/Release/net10.0-windows/deifinu-cli.dll
-          DEIFINU_REQUIRE_PRODUCER_CONTRACT: "1"
-        shell: pwsh
-        run: |
-          $report = Join-Path $env:RUNNER_TEMP 'project-cross-client.json'
-          npm test -- test/projectCrossClient.test.ts --reporter=default --reporter=json "--outputFile=$report"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ../tests/contracts/Test-ProducerReportChecks.ps1 -ReportDirectory $env:RUNNER_TEMP -ProjectCrossClient
+        run: ./tests/contracts/Test-CliContracts.ps1 -BuildDirectory TestResults/cli-build -ReportDirectory TestResults/cli
 
       - name: Upload test results
         if: always()

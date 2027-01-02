@@ -20,7 +20,6 @@ public sealed record EditorDesktopOptions(
     Func<string?, Task<string?>>? VerifyDirectImportScreen = null
 )
 {
-    internal TimeSpan LiveBatchTimeout { get; init; } = TimeSpan.FromSeconds(35);
     internal TimeSpan IntakeTimeout { get; init; } = TimeSpan.FromMinutes(2);
 }
 
@@ -45,24 +44,21 @@ internal sealed partial class EditorProjectBridge : IDisposable
     private readonly EditorDesktopOptions _options;
     private readonly TemporaryWorkspaceStore _workspaces;
 
-    public EditorProjectBridge(EditorDesktopOptions options, TemporaryWorkspaceStore workspaces, Action<string>? postLive = null)
+    public EditorProjectBridge(EditorDesktopOptions options, TemporaryWorkspaceStore workspaces)
     {
         _options = options;
         _workspaces = workspaces;
-        _postLive = postLive;
     }
 
     public static bool Handles(string method) =>
         method is OpenMethod or CreateMethod or ReadMethod or SaveMethod
         || method is ReadIntakeMethod or PublishIntakeMethod or CancelIntakeMethod
         || method is ReloadMethod or AcceptReloadMethod or CloseMethod
-        || method is SetLiveLinkMethod or LiveLinkResultMethod
         || IsImportPlanMethod(method)
         || method is PickImportComparisonMethod or ReadImportComparisonMethod;
 
     public RpcResponse Handle(
         RpcRequest request,
-        Func<Action?> reserveBatch,
         Action<Guid> trackIntake,
         TiaLiveBridge? tia = null
     )
@@ -83,8 +79,6 @@ internal sealed partial class EditorProjectBridge : IDisposable
                     ReloadMethod => new { Project = Reload(request) },
                     AcceptReloadMethod => new { Project = AcceptReload(request) },
                     CloseMethod => Close(request),
-                    SetLiveLinkMethod => SetLiveLink(request, reserveBatch),
-                    LiveLinkResultMethod => CompleteLiveBatch(request),
                     PickImportTargetMethod => new { Target = PickImportTarget(request) },
                     ReviewImportMethod => new { Handoff = ReviewImport(request) },
                     PickDirectImportTargetMethod => new { Target = PickDirectImportTarget(request, tia) },
@@ -267,7 +261,6 @@ internal sealed partial class EditorProjectBridge : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             var watch = new ProjectWatch(snapshot.Root);
-            StopLiveLink();
             _watch?.Dispose();
             _watch = watch;
             // Check once after installing the watch to cover writes between capture and setup.

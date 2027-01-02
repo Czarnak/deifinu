@@ -6,7 +6,6 @@ import type { GlobalScriptOperation } from "../editor/globalScriptEdits";
 import type { InternalTagOperation } from "../editor/internalTagEdits";
 import { planProjectGlobalScriptEdit, planProjectInternalTagEdit } from "../editor/projectContentEdits";
 import { preservesReviewedPackages, rebaseProjectChanges } from "../editor/projectExternalChanges";
-import { planLiveProjectEdit } from "../editor/projectLiveEdits";
 import {
   invertProjectChanges, mergeProjectChanges, projectEntries, projectRecoveryState, projectVersions, sameProjectFiles,
   type ProjectChange, type ProjectSnapshot,
@@ -40,7 +39,7 @@ import { authoredSize } from "../editor/workspaceGeometry";
 import { errorMessage } from "../errorMessage";
 import type { ScreenView } from "../generated/types";
 import type { BundleState } from "../store";
-import { HostError, type HostTransport } from "../transport";
+import type { HostTransport } from "../transport";
 import {
   AlertIcon, ArrowLeftIcon, CodeIcon, DownloadIcon, EditIcon, PlayIcon, PlusIcon, SaveIcon, TagIcon, UndoIcon,
 } from "./Icons";
@@ -63,29 +62,8 @@ interface UndoEntry {
 
 type ProjectRebase = Awaited<ReturnType<typeof rebaseProjectChanges>>;
 type ConflictChoices = ReadonlyMap<string, "local" | "external">;
-type LiveLinkState = "off" | "on" | "paused";
 type ReopenReason = "save" | "reload" | "close" | "reconcile";
-
-interface EditChecks {
-  beforeCommit?: (candidate: OpenedBundle) => Promise<void>;
-  checkDeadline?: () => void;
-}
-
-interface LiveBatch {
-  id: string;
-  sessionId: string;
-  dryRun: boolean;
-  batch: unknown;
-  expiresAt: number;
-}
-
-function readLiveBatch(value: unknown): LiveBatch | undefined {
-  if (!value || typeof value !== "object" || !("id" in value) || typeof value.id !== "string"
-    || !("sessionId" in value) || typeof value.sessionId !== "string" || !("batch" in value)
-    || !("dryRun" in value) || typeof value.dryRun !== "boolean"
-    || !("expiresAt" in value) || typeof value.expiresAt !== "number") return undefined;
-  return { id: value.id, sessionId: value.sessionId, dryRun: value.dryRun, batch: value.batch, expiresAt: value.expiresAt };
-}
+type BeforeCommit = (candidate: OpenedBundle) => Promise<void>;
 
 function hostErrorCode(cause: unknown): unknown {
   return typeof cause === "object" && cause && "code" in cause ? cause.code : undefined;
@@ -205,8 +183,6 @@ export interface WorkspaceShellState {
   canSave: boolean;
   zipRequired: boolean;
   zipBlocked: boolean;
-  liveLink: LiveLinkState;
-  canLiveLink: boolean;
   promotedFromBundle: boolean;
   editorWide: boolean;
   hasRecovery: boolean;
@@ -218,7 +194,6 @@ export interface WorkspaceShellCommands {
   save: () => void;
   downloadZip: () => void;
   close: () => void;
-  setLiveLink: (state: LiveLinkState) => void;
   openDrafts: () => void;
   backToScript: () => void;
   openProject: () => void;
@@ -261,7 +236,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
   const setPanel = shell ? shell.onPanelChange : setLocalPanel;
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [liveLink, setLiveLink] = useState<LiveLinkState>("off");
   const [registrySelection, setRegistrySelection] = useState<FaceplateRegistrySelection | null>(null);
   const editorWide = useSyncExternalStore(observeEditorWidth, isEditorWide, () => false);
   const [book] = useState(() => new ScriptDraftBook());
@@ -347,57 +321,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
     run(() => applyExternal(project, next));
   });
 
-  const receiveLiveBatch = useEffectEvent((value: unknown) => {
-    const request = readLiveBatch(value);
-    if (!request) return;
-    const { id, sessionId, dryRun, batch, expiresAt } = request;
-    const checkDeadline = () => {
-      if (Date.now() >= expiresAt) {
-        throw new HostError("live_request_expired", "The editor did not finish planning this edit in time.");
-      }
-    };
-    const reply = (result: object) => transport.request("host.editor.liveLinkResult", { id, sessionId, result });
-    const fail = (code: string, message: string) => reply({
-      ok: false, changed: [], hash: null, diagnostics: [{ severity: "error", code, message }],
-    });
-    if (liveLink !== "on" || !project || project.snapshot.nativeSessionId !== sessionId || active.current
-      || project.recovery || project.review || panel === "export" || interacting() || project.preview.status !== "ready") {
-      void fail("editor_busy", "The editor is busy or the project changed. Check the app before sending another batch.")
-        .catch((cause: unknown) => setError(errorMessage(cause)));
-      return;
-    }
-    const { snapshot, preview: { bundle } } = project;
-    run(async () => {
-      let result: object;
-      try {
-        checkDeadline();
-        if (await snapshot.reload?.()) {
-          await fail("project_changed", "Wait for the editor to reload the changes on disk.");
-          return;
-        }
-        const plan = await planLiveProjectEdit(snapshot, project.changes, bundle, batch);
-        const ok = !plan.diagnostics.some(({ severity }) => severity === "error");
-        checkDeadline();
-        if (ok && !dryRun && plan.edits.length) {
-          const selected = plan.selected === undefined ? project.selected : plan.selected;
-          await applyEdit(project, plan.edits, selected, undefined, { checkDeadline });
-          setMessage("Agent batch applied. Use Undo to undo the batch.");
-        }
-        result = { ok, hash: plan.hash, diagnostics: plan.diagnostics,
-          changed: ok ? plan.edits.map(({ path }) => path).filter((path) => path.startsWith("source/")) : [],
-          ...(ok && { data: { ...plan.data, dryRun } }),
-        };
-      } catch (cause) {
-        const code = hostErrorCode(cause);
-        await fail(typeof code === "string" ? code : "editor_failed", errorMessage(cause));
-        return;
-      }
-      await reply(result);
-    });
-  });
-
-  useEffect(() => transport.subscribe?.("host.editor.liveBatch", (value) => receiveLiveBatch(value)), [transport]);
-
   useEffect(() => {
     if (!project?.snapshot.reload || project.recovery || project.review || project.refresh || project.uncertain) return;
     let cancelled = false;
@@ -479,7 +402,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
       };
       setResource(undefined);
       setPanel(initialPanel);
-      setLiveLink("off");
       setPromotedFromBundle(fromBundle);
       setProject(opened);
       const draft = await readProjectRecovery(snapshot.recoveryKey);
@@ -511,20 +433,18 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
     selected: string | null,
     undo: readonly UndoEntry[],
     onPublished?: (preview: ProjectPreview) => void,
-    checks?: EditChecks,
+    beforeCommit?: BeforeCommit,
   ): Promise<OpenProject> {
     const rendered = await preview(current.snapshot, changes);
     if (rendered.status === "error") throw new Error(rendered.errors.join("\n"));
     if (rendered.status !== "ready") throw new Error("The project preview is unavailable. Your changes are intact.");
-    await checks?.beforeCommit?.(rendered.bundle);
-    checks?.checkDeadline?.();
+    await beforeCommit?.(rendered.bundle);
     let draftId: string | null = null;
     if (changes.length > 0) {
       const reserveCloseWarning = current.draftId === null || current.cleanup?.dirty === true;
       if (reserveCloseWarning) await setNativeDirty(true);
       try {
         const id = await recoveryId(current);
-        checks?.checkDeadline?.();
         const draft = await writeProjectRecovery(current.snapshot.recoveryKey, {
           versions: projectVersions(current.snapshot), changes,
         }, id);
@@ -546,12 +466,12 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
   }
 
   async function applyEdit(current: OpenProject, edits: readonly ProjectChange[], selected = current.selected,
-    onPublished?: (preview: ProjectPreview) => void, checks?: EditChecks): Promise<OpenProject> {
+    onPublished?: (preview: ProjectPreview) => void, beforeCommit?: BeforeCommit): Promise<OpenProject> {
     if (!edits.length) return current;
     const changes = await mergeProjectChanges(current.snapshot, current.changes, edits);
     const inverse = await invertProjectChanges(current.snapshot, current.changes, edits);
     const undo = [...current.undo.slice(-49), { changes: inverse, selected: current.selected }];
-    return publishChanges(current, changes, selected, undo, onPublished, checks);
+    return publishChanges(current, changes, selected, undo, onPublished, beforeCommit);
   }
 
   async function adoptSnapshot(accepted: OpenProject, notice: string): Promise<OpenProject | undefined> {
@@ -611,7 +531,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
       id: current.draftId, versions: projectVersions(current.snapshot), changes: current.changes,
     } : null);
     setDestination(null);
-    setLiveLink("off");
     setProject({
       ...current, uncertain: { action, draft }, review: undefined, refresh: undefined, recovery: null,
       preview: { status: "error", errors: [] },
@@ -796,7 +715,7 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
         if (before && rendered.status === "ready" && operation.op !== "deleteGlobalScript") {
           recordAuthoredGlobalScript(current.snapshot.recoveryKey, result.sources, before, rendered.bundle.scriptCatalog, operation);
         }
-      }, { beforeCommit });
+      }, beforeCommit);
       done(result.diagnostics);
     });
   }
@@ -876,7 +795,7 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
         }
         book.assertCreateAvailable(submitted);
       };
-      const updated = await applyEdit(base, plan.changes, base.selected, undefined, { beforeCommit });
+      const updated = await applyEdit(base, plan.changes, base.selected, undefined, beforeCommit);
       if (updated.preview.status !== "ready") throw new Error("The project could not be read.");
       const accepted = book.accept(submitted, plan.published(updated.preview.bundle), plan.message);
       if (submitted.target.kind === "new") {
@@ -989,7 +908,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
           if (closing && lostSession(closing.snapshot, cause)) requireReopen(closing, "close");
           throw cause;
         }
-        setLiveLink("off");
         setPromotedFromBundle(false);
         setExpanded("");
         selectModule("");
@@ -1033,14 +951,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
     },
   };
 
-  function changeLiveLink(state: LiveLinkState): void {
-    run(async () => {
-      const { state: updated } = await transport.request<{ state: LiveLinkState }>("host.editor.setLiveLink",
-        { sessionId: project?.snapshot.nativeSessionId, state });
-      setLiveLink(updated);
-    });
-  }
-
   const projectName = project?.preview.status === "ready" ? project.preview.bundle.manifest.name : project?.snapshot.name;
   const returnLocation = resource?.back;
   const hasResourceBack = Boolean(returnLocation && book.get(returnLocation.id));
@@ -1063,8 +973,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
       canSave: project?.snapshot.save !== undefined,
       zipRequired,
       zipBlocked,
-      liveLink,
-      canLiveLink: Boolean(desktop && project?.snapshot.nativeSessionId),
       promotedFromBundle,
       editorWide,
       hasRecovery: Boolean(project?.recovery),
@@ -1072,7 +980,7 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
     });
   }, [
     hasShell, project, projectName, dirty, unsaved, busy, blocked, draftCount, hasSessions,
-    zipRequired, zipBlocked, liveLink, desktop, promotedFromBundle, editorWide, hasResourceBack,
+    zipRequired, zipBlocked, promotedFromBundle, editorWide, hasResourceBack,
   ]);
   if (shell?.commandRef) {
     shell.commandRef.current = {
@@ -1080,7 +988,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
       save: () => finish("save"),
       downloadZip: () => finish("zip"),
       close: () => finish("close"),
-      setLiveLink: changeLiveLink,
       openDrafts: () => { setError(""); setDestination("list"); },
       backToScript: () => {
         if (!returnLocation) return;
@@ -1227,18 +1134,6 @@ export function ProjectWorkspace({ transport, onBack, shell }: {
                   Save project
                 </button>
               )}
-              {desktop && project.snapshot.nativeSessionId && (liveLink === "off" ? (
-                <button type="button" className="btn-secondary" disabled={blocked || Boolean(project.recovery)} onClick={() => changeLiveLink("on")}>
-                  Enable live link
-                </button>
-              ) : (
-                <>
-                  <button type="button" className="btn-secondary" disabled={blocked} onClick={() => changeLiveLink(liveLink === "on" ? "paused" : "on")}>
-                    {liveLink === "on" ? "Pause live link" : "Resume live link"}
-                  </button>
-                  <button type="button" className="btn-secondary" disabled={blocked} onClick={() => changeLiveLink("off")}>Disable live link</button>
-                </>
-              ))}
               {!desktop && (
                 <button type="button" className="btn-secondary" disabled={zipBlocked}
                   onClick={() => finish("zip")}>

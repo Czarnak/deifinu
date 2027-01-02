@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { nativeDesktopComponents, nativeNotices, standardLibraryText } from "./native-notices.mjs";
 
 const repo = fileURLToPath(new URL("../", import.meta.url));
 const resolve = (relative) => path.join(repo, relative);
@@ -187,7 +188,7 @@ function digest(file) {
   return hashes.get(file);
 }
 
-function checkTargetOutput(directory, target, components, restored, runtime = new Map()) {
+function checkTargetOutput(directory, target, components, restored, runtime = new Map(), nativeStage = false) {
   const skip = target.scope === "worker" ? [] : ["worker"];
   // The ordinary bin output can have a nested RID-specific build after a publish.
   if (target.scope !== "worker" && !runtime.size) skip.push(publishRid);
@@ -205,6 +206,8 @@ function checkTargetOutput(directory, target, components, restored, runtime = ne
   }
   const seen = new Set();
   const seenRuntime = new Set();
+  const loader = "runtimes/win-x64/native/WebView2Loader.dll";
+  const loaderPaths = new Set(["WebView2Loader.dll", loader]);
   for (const file of binaries) {
     const name = path.posix.basename(file).toLowerCase();
     const key = file.toLowerCase();
@@ -218,7 +221,22 @@ function checkTargetOutput(directory, target, components, restored, runtime = ne
       continue;
     }
     if (!expected.has(name)) throw new Error("Unreviewed " + target.scope + " binary: " + file);
+    // The WPF publish places the reviewed x64 loader at both of these exact paths.
+    // Each copy must independently match the NuGet asset below.
     const source = expected.get(name);
+    if (nativeStage && name === "webview2loader.dll") {
+      if (!loaderPaths.delete(file)) {
+        throw new Error("Unexpected native staging WebView2 loader path: " + file);
+      }
+      if (!source?.files.includes(loader) ||
+          digest(childPath(source.directory, loader)) !== digest(childPath(directory, file))) {
+        throw new Error("WebView2 loader differs from the reviewed x64 asset: " + file);
+      }
+      seen.add(name);
+      continue;
+    } else if (nativeStage && seen.has(name)) {
+      throw new Error("Duplicate native staging App binary: " + file);
+    }
     if (!source && file.toLowerCase() !== name) throw new Error("Unexpected location of " + target.scope + " binary: " + file);
     if (source) {
       const candidates = source.files.filter(candidate => path.posix.basename(candidate).toLowerCase() === name);
@@ -228,6 +246,7 @@ function checkTargetOutput(directory, target, components, restored, runtime = ne
     }
     seen.add(name);
   }
+  if (nativeStage && loaderPaths.size) throw new Error("Missing native staging WebView2 loader: " + [...loaderPaths][0]);
   for (const name of expected.keys()) {
     if (!seen.has(name)) throw new Error("Reviewed " + target.scope + " binary is missing: " + name);
   }
@@ -406,6 +425,7 @@ function checkDesktop(components, webLicense, webNotices, published, viewer, lab
   const workerPackages = lookupPackages(components, worker);
   const packs = published ? reviewedRuntimePacks(components) : null;
   for (const target of hosts) {
+    if (published?.native && target.scope === "cli") continue;
     const restored = readAssets(target);
     const packages = lookupPackages(components, target, restored, published ? publishRid : undefined);
     // The comparison runs in a portable copy. Its wwwroot never enters the normal Release tree.
@@ -420,7 +440,7 @@ function checkDesktop(components, webLicense, webNotices, published, viewer, lab
     }
     if (expected.size > 0) throw new Error("Missing built NuGet dependency in " + target.scope + ": " + [...expected][0]);
     const runtime = published ? checkPublishedRuntime(directory, target, manifest, restored, packages, packs, lookup) : undefined;
-    checkTargetOutput(directory, target, components, packages, runtime);
+    checkTargetOutput(directory, target, components, packages, runtime, published?.native);
     checkTargetOutput(path.join(directory, "worker"), worker, components, workerPackages);
     for (const resolved of [...packages.values(), ...workerPackages.values()]) {
       lookup.set(resolved.packagePath.toLowerCase(), resolved.directory);
@@ -439,8 +459,9 @@ function noticeTextSources(entry) {
   for (const source of entry.texts) {
     if ((source?.kind !== "license" && source?.kind !== "notice") ||
         (source.npm !== undefined && !hasText(source.npm)) || (source.nuget !== undefined && !hasText(source.nuget)) ||
+        (source.cargo !== undefined && !hasText(source.cargo)) ||
         (source.sha256 !== undefined && !/^[0-9a-f]{64}$/.test(source.sha256)) ||
-        (source.npm && source.nuget)) {
+        [source.npm, source.nuget, source.cargo].filter(Boolean).length > 1) {
       throw new Error("Invalid licence source for " + label);
     }
   }
@@ -466,7 +487,7 @@ function checkInventoryTexts(components, attributions) {
     }
   }
 }
-function renderNotices(title, entries, nugetDirectories) {
+function renderNotices(title, entries, nugetDirectories, cargoDirectories) {
   const texts = new Map();
   const lines = ["Deifinu " + title + " third-party notices", "",
     "The component entries below reference the complete licence and notice texts that follow."];
@@ -477,12 +498,14 @@ function renderNotices(title, entries, nugetDirectories) {
     for (const part of entry.contributions ?? []) lines.push("  " + part);
     for (const source of sources) {
       const root = source.npm ? childPath(installedNpm, source.npm) :
+        source.cargo ? cargoDirectories?.get(source.cargo) :
         source.nuget ? nugetDirectories.get(source.nuget.toLowerCase()) : repo;
       if (!root) throw new Error("Missing restored licence source for " + label);
-      const text = readDeclaredText(root, source.path, source.kind + " for " + label);
+      const declared = readDeclaredText(root, source.path, source.kind + " for " + label);
       if (source.sha256 && digest(childPath(root, source.path)) !== source.sha256) {
         throw new Error("Reviewed licence text differs from " + label + " " + source.path + ".");
       }
+      const text = source.cargo === "rust:std" ? standardLibraryText(declared) : declared;
       if (!texts.has(text)) texts.set(text, texts.size + 1);
       lines.push("  " + (source.kind === "license" ? "Licence" : "Notice") + " text " + texts.get(text));
     }
@@ -524,7 +547,9 @@ function main() {
   const editorLab = args[0] === "--editor-lab";
   const [option, argument, ...extra] = editorLab ? args.slice(1) : args;
   const inventoryOnly = !editorLab && target === "desktop" && option === "--inventory-only" && argument === undefined;
-  const publishedMode = !editorLab && target === "desktop" && option === "--published" && argument && extra.length === 2 && extra.every(Boolean);
+  const native = option === "--published-native";
+  const publishedMode = !editorLab && target === "desktop" && (option === "--published" || native) &&
+    argument && extra.length === 2 && extra.every(Boolean);
   const standardMode = !extra.length && (option === undefined || (option === "--output" && argument));
   if (!["web", "desktop"].includes(target) || (!inventoryOnly && !publishedMode && !standardMode) ||
       (editorLab && target === "desktop" && !argument)) {
@@ -532,9 +557,10 @@ function main() {
       "node scripts/generate-distribution-notices.mjs web --editor-lab [--output DIRECTORY]; " +
       "node scripts/generate-distribution-notices.mjs desktop --editor-lab --output PORTABLE_APP_DIRECTORY; " +
       "node scripts/generate-distribution-notices.mjs desktop --inventory-only; " +
-      "node scripts/generate-distribution-notices.mjs desktop --published APP CLI DIRECTORY");
+      "node scripts/generate-distribution-notices.mjs desktop --published APP CLI DIRECTORY; " +
+      "node scripts/generate-distribution-notices.mjs desktop --published-native APP CLI DIRECTORY");
   }
-  const published = publishedMode ? publishedPaths(argument, ...extra) : null;
+  const published = publishedMode ? { ...publishedPaths(argument, ...extra), native } : null;
   const {components, attributions} = readInventory();
   const license = checkAttributions(attributions);
   if (inventoryOnly) {
@@ -558,8 +584,9 @@ function main() {
   }
   const shipsInViewer = component => component.ships.includes("web") || (editorLab && component.ships.includes("editor-lab"));
   const web = components.filter(shipsInViewer).sort((left,right) => compare(left.id,right.id));
-  const desktop = components.filter(component => (component.ships.includes("desktop") || shipsInViewer(component)) &&
-    (published || !component.publishedOnly))
+  const desktop = (native ? nativeDesktopComponents(components) : components)
+    .filter(component => (component.ships.includes("desktop") || shipsInViewer(component)) &&
+      (published || !component.publishedOnly))
     .sort((left,right) => compare(left.id,right.id));
   if (target === "desktop") checkVelopack(components);
   checkNpm(web);
@@ -569,10 +596,11 @@ function main() {
   if (editorLab && path.relative(resolve("web/dist"), output) === "") {
     throw new Error("Editor comparison notices must not overwrite the regular viewer.");
   }
+  const rust = native ? nativeNotices(repo, published.cli, digest) : null;
   const notices = target === "web" ? webNotices :
     renderNotices(published ? "Desktop (self-contained Windows x64)" : "Desktop",
-      [...desktop, ...attributions.filter(entry => entry.ships.includes("desktop"))],
-      checkDesktop(desktop, license, webNotices, published, viewer, editorLab ? output : null));
+      [...desktop, ...attributions.filter(entry => entry.ships.includes("desktop")), ...(rust?.entries ?? [])],
+      checkDesktop(desktop, license, webNotices, published, viewer, editorLab ? output : null), rust?.directories);
   mkdirSync(output, { recursive: true });
   writeFileSync(path.join(output, "LICENSE"), license + "\n", "utf8");
   writeFileSync(path.join(output, "THIRD-PARTY-NOTICES.txt"), notices + "\n", "utf8");

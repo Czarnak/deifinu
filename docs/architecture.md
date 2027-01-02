@@ -56,6 +56,7 @@ flowchart LR
 | `Deifinu.Core`                | C#, .NET 10 (Windows)       | Starts and talks to the worker; runs the doctor checks; defines the messages between app and UI.     |
 | `Deifinu.App` (`Deifinu.exe`) | C#, .NET 10, WPF + WebView2 | Desktop host: serves the UI from a local folder and answers host requests.                           |
 | `Deifinu.Cli` (`deifinu-cli`) | C#, .NET 10                 | Command-line access to the same features for support and automation.                                 |
+| `rust/` (CLI candidate)       | Rust, Windows x64           | Executable compatibility tests and opt-in private staging during the CLI migration.                  |
 | `web/`                        | TypeScript, React, Vite     | Renderer, simulator and debugger UI. Builds to a static folder.                                      |
 | `schema/`                     | JSON Schema draft 2020-12   | Single source of truth for the bundle format; TypeScript types and validators are generated from it. |
 
@@ -553,7 +554,7 @@ The batch names the `screen` and lists its `operations`. Value edits include `mo
 an existing direct binding and keeps its TIA metadata. Supply `expectHash` to guard edits against changes
 in any member since the last read. A dry run with an empty batch returns the current fingerprint.
 
-The CLI and live editor fingerprint five roles in order. These are screen YAML (required), text library, font
+The CLI fingerprints five roles in order. These are screen YAML (required), text library, font
 library, event module, trigger module. Each absent role contributes a single byte `00`. Each present
 role contributes `01` followed by the 32 raw bytes of SHA-256 over its exact file bytes, including
 any UTF-8 BOM and line endings. SHA-256 over these five concatenated records, encoded as 64 lowercase
@@ -612,14 +613,14 @@ faceplates, scripts, lists or graphics.
 
 `edit apply <project.deifinu> --ops <batch.json> [--dry-run]` accepts the same object batch as
 `edit screen-file`. Use the source path for `screen` if two screens share a name. The command checks that
-references are captured and updates the screen view alongside the retained source. Open the result with
-the existing bundle picker. Add `--live` to apply or preview the batch against the open desktop draft.
+references are captured and updates the screen view alongside the retained source. A dry run previews
+the changes against saved files. If the project is open, the desktop detects saved edits and asks
+the user to resolve any conflicts with the draft.
 
 The CLI uses `ScreenPackage.WithEdits` to prepare retained screen files for both commands. The file
-command reports filenames and publishes a copy when given an output directory. Offline project edits
+command reports filenames and publishes a copy when given an output directory. Project edits
 merge any import rewrites first, compute the fingerprint from the final bytes and commit source, view
-and history together. A live batch goes to the open desktop editor once. It never falls back to a disk
-edit. If reporting a published change fails, the CLI tries to warn on a separate standard error stream
+and history together. If reporting a published change fails, the CLI tries to warn on a separate standard error stream
 and returns failure without repeating the command.
 
 Run each screen operation in its own batch. `createScreen` takes `name`, `width` and `height`.
@@ -674,8 +675,8 @@ Independent object changes merge when their identities and affected files can be
 object edits and ambiguous changes require the user to choose a version, with file-level resolution where needed.
 
 **One editing core.** Reading, changing, checking and writing these files is TypeScript code shared by the desktop app,
-Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8. Mouse, keyboard and
-agent edits are the same operations in one undo history.
+Deifinu Web and the CLI. The CLI hosts it in .NET through ClearScript V8. Use `edit undo` for saved
+CLI batches. The editor keeps its own draft history and checks it for conflicts when disk changes arrive.
 
 **Screen coordinates.** Source positions stay relative to the owning screen or group. For a screen of
 width W and height H, the editing workspace runs from −W to 2W and −H to 2H. Validation compares the
@@ -692,12 +693,20 @@ The browser preserves the original inventory and rebuilds affected working files
 the editor. The desktop requests staged intake, reads the versioned screens through the host bridge and
 returns the planned changes to the host. The host verifies the affected sources, checks the inventory and
 publishes the complete project directory in one move. A failed stage cannot publish a partial project.
-The CLI runs the same planner in its V8 host and uses the same native publication checks.
+The shipping CLI runs the same planner in its V8 host and uses the same native publication checks.
+The Rust CLI candidate implements its own offline planner and transaction logic. It reads
+the same saved project files and undo history. It delegates rendering to the adjacent
+desktop executable and engineering requests to the same locked Openness worker. Only the
+App contributes worker files to the native staging directory. The caller still needs
+desktop approval for a TIA import and separate permission to run project scripts.
+See [the executable contracts](../tests/contracts/cli/README.md) for the comparison
+boundary and [the staging procedure](../CONTRIBUTING.md#testing-the-rust-cli-candidate-on-windows)
+for the private package.
 
-**Agents work on files first.** CLI commands take and return JSON. The Windows desktop live link uses a local named
-pipe scoped to the current user and the open project. It starts disabled and can be paused or disabled from the editor.
-An accepted live batch uses the draft's undo history. The user saves the draft and controls simulator script permission
-from the app. See [Working with an agent](guide/screen-editor.md#working-with-an-agent).
+**Agents edit saved projects.** The CLI reads and writes the editable folder. The Windows desktop watches
+that folder, merges independent changes into the open draft and asks the user to resolve overlapping edits.
+Unsaved edits stay in the app until the user saves them. Simulator script permission remains under the
+user's control. See [Working with an agent](guide/screen-editor.md#working-with-an-agent).
 
 **Only a person can approve an import.** An agent can prepare an import plan. Approval is a desktop app action scoped to
 one plan and one run. The desktop review presents the approval controls for both import routes.

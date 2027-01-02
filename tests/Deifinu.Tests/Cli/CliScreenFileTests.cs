@@ -1,11 +1,10 @@
 using System.Text;
 using System.Text.Json;
-using Deifinu.Cli;
-using Deifinu.Tests.Core;
 using Xunit;
 
 namespace Deifinu.Tests.Cli;
 
+[Trait("CliContract", "Process")]
 public sealed class CliScreenFileTests : IDisposable
 {
     private const string ScreenFile = "Test.screen.hmi.yml";
@@ -38,25 +37,46 @@ public sealed class CliScreenFileTests : IDisposable
         """;
 
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-screen-file-");
-    private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
 
     [Fact]
-    public void ScreenFingerprintMatchesTheSharedByteVectors()
+    public async Task ScreenFingerprintMatchesTheSharedByteVectors()
     {
         using var resource = typeof(CliScreenFileTests).Assembly.GetManifestResourceStream(
             "Deifinu.Tests.ScreenFingerprints.json"
         )!;
         using var vectors = JsonDocument.Parse(resource);
         Assert.Equal(26, vectors.RootElement.GetArrayLength());
+        // A stale precondition returns the package hash before parsing the
+        // synthetic byte vectors, including the empty source and companions.
+        var ops = Path.Combine(_root.FullName, "ops.json");
+        File.WriteAllText(
+            ops,
+            JsonSerializer.Serialize(new
+            {
+                screen = "Test",
+                operations = Array.Empty<object>(),
+                expectHash = new string('0', 64),
+            })
+        );
+        var index = 0;
         foreach (var row in vectors.RootElement.EnumerateArray())
         {
-            byte[]? Bytes(string role) => row.GetProperty(role).GetString() is { } text
-                ? Encoding.UTF8.GetBytes(text)
-                : null;
-            var actual = ScreenPackage.Fingerprint(
-                Bytes("source")!, Bytes("text"), Bytes("font"), Bytes("event"), Bytes("trigger")
-            );
-            Assert.Equal(row.GetProperty("hash").GetString(), actual);
+            var folder = _root.CreateSubdirectory($"vector-{index++}");
+            void WriteRole(string role, string file)
+            {
+                if (row.GetProperty(role).GetString() is { } text)
+                    File.WriteAllBytes(Path.Combine(folder.FullName, file), Encoding.UTF8.GetBytes(text));
+            }
+
+            WriteRole("source", ScreenFile);
+            WriteRole("text", TextLibraryFile);
+            WriteRole("font", "Test.screen.FontLibrary.hmi.yml");
+            WriteRole("event", "Test.screen.VirtualEventModule.hmi.js");
+            WriteRole("trigger", "Test.screen.VirtualTriggerModule.hmi.js");
+            using var report = await Run(1, Path.Combine(folder.FullName, ScreenFile), "--ops", ops, "--dry-run");
+            Assert.Equal("stale_hash", ErrorCode(report));
+            Assert.Equal(row.GetProperty("hash").GetString(), report.RootElement.GetProperty("hash").GetString());
+            Assert.Empty(report.RootElement.GetProperty("changed").EnumerateArray());
         }
     }
 
@@ -296,15 +316,12 @@ public sealed class CliScreenFileTests : IDisposable
         return (input, library, ops, Path.Combine(_root.FullName, "result"));
     }
 
-    private async Task<JsonDocument> Run(int expectedExitCode, params string[] arguments)
+    private static async Task<JsonDocument> Run(int expectedExitCode, params string[] arguments)
     {
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        var cli = new CliApp(() => throw new InvalidOperationException(), _workers, output, error);
-        Assert.Equal(expectedExitCode, await cli.RunAsync(["edit", "screen-file", .. arguments]));
-        Assert.Empty(error.ToString());
-        Assert.Equal(0, _workers.Starts);
-        var report = JsonDocument.Parse(output.ToString());
+        var (exitCode, output, error) = await CliProcess.RunAsync(["edit", "screen-file", .. arguments]);
+        Assert.True(exitCode == expectedExitCode, $"Unexpected exit code {exitCode}: {output} {error}");
+        Assert.Empty(error);
+        var report = JsonDocument.Parse(output);
         Assert.Equal("1.0", report.RootElement.GetProperty("contract").GetString());
         Assert.Equal("edit screen-file", report.RootElement.GetProperty("command").GetString());
         return report;
@@ -321,7 +338,6 @@ public sealed class CliScreenFileTests : IDisposable
 
     public void Dispose()
     {
-        _workers.Dispose();
         _root.Delete(recursive: true);
     }
 }

@@ -1,6 +1,4 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Vci.ImportPlanning;
 using Deifinu.Worker.Dispatch;
@@ -42,6 +40,7 @@ public sealed class TiaTagHandoffTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-tia-tags-");
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void HandoffMergesOnlyChangedInternalRowsAndVerifiesOmittedRows()
     {
         var export = _root.CreateSubdirectory("export").FullName;
@@ -73,10 +72,10 @@ public sealed class TiaTagHandoffTests : IDisposable
         Assert.DoesNotContain("Omit:", payload);
         Assert.Equal(fresh, File.ReadAllText(Path.Combine(handoff, "backup", TablePath)));
         Write(readback, TablePath, edited.Replace("InitialValue: True", "InitialValue: False"));
-        using var success = RunVerify(handoff, readback, 0);
+        using var success = TiaVerifyProcess.Handoff(handoff, readback, expectedExit: 0);
         Assert.True(success.RootElement.GetProperty("data").GetProperty("assets")[0].GetProperty("equal").GetBoolean());
         Write(readback, TablePath, edited);
-        using var failure = RunVerify(handoff, readback, 1);
+        using var failure = TiaVerifyProcess.Handoff(handoff, readback, expectedExit: 1);
         Assert.Equal("fresh_omitted_tag_changed",
             Assert.Single(failure.RootElement.GetProperty("diagnostics").EnumerateArray()).GetProperty("code").GetString());
     }
@@ -121,6 +120,7 @@ public sealed class TiaTagHandoffTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("Connection", true)]
     [InlineData("Connection", false)]
     [InlineData("Address", true)]
@@ -151,7 +151,7 @@ public sealed class TiaTagHandoffTests : IDisposable
         EditorDirectImport.StageInput(handoff, Assert.Single(EditorDirectImport.Items(review.Review)), stage);
         DirectImportRequest.CheckSource(new DirectImportTarget { Kind = "tagTable", Name = "Probe" }, stage);
         Write(fresh, TablePath, Edit(expectedEmpty ? original : WithField("''")));
-        using var success = RunVerify(handoff, fresh, 0);
+        using var success = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 0);
         var native = "#Version: 2.0\n#DirectExport\nSimpleTags:\n  Connection:\n    ObjectType: HmiSimpleTag\n"
             + "    DataType: DInt\n    InitialValue: 23\n  Omit:\n    ObjectType: HmiSimpleTag\n"
             + "    DataType: Bool\n    InitialValue: True\n";
@@ -164,7 +164,7 @@ public sealed class TiaTagHandoffTests : IDisposable
         })
         {
             Write(fresh, TablePath, bad);
-            using var failure = RunVerify(handoff, fresh, 1);
+            using var failure = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 1);
         }
         Assert.Equal(bytes, File.ReadAllBytes(approved));
         Assert.Equal(captured, File.ReadAllText(Path.Combine(handoff, "backup", TablePath)));
@@ -183,13 +183,6 @@ public sealed class TiaTagHandoffTests : IDisposable
         var path = Path.Combine(root, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, data);
-    }
-
-    private static JsonDocument RunVerify(string handoff, string fresh, int exitCode)
-    {
-        using var output = new StringWriter();
-        Assert.True(new TiaVerifyCommands(output).Run(new(handoff, TargetExport: fresh)) == exitCode, output.ToString());
-        return JsonDocument.Parse(output.ToString());
     }
 
     public void Dispose() => _root.Delete(recursive: true);

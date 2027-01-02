@@ -14,6 +14,9 @@ public sealed class EditorProjectTransactionTests : IDisposable
     private const string Replaced = "screens/view.json";
     private const string Deleted = "source/old.hmi.yml";
 
+    public EditorProjectTransactionTests() =>
+        Write(EditorProject.MetadataFile, """{"version":1,"baseline":[]}""");
+
     // Outside the file-error filter so the interrupted commit leaves its own journal for Open.
     private sealed class Interrupted : Exception { }
 
@@ -69,6 +72,167 @@ public sealed class EditorProjectTransactionTests : IDisposable
     {
         InterruptAt(marker, count);
         ReopenTwice(marker == "committed.json");
+    }
+
+    private EditorProject InterruptMetadataReplacement(bool rollback, string? fault = null)
+    {
+        var project = EditorProject.Create(PathFor("Recovery.deifinu"), null);
+        var metadata = project.Resolve(EditorProject.MetadataFile);
+        var before = fault switch
+        {
+            "invalid-json" => Bytes("{"),
+            "invalid-draft" => Bytes("""{"version":2,"baseline":[],"drafts":[null]}"""),
+            "missing-path" => Bytes("""{"version":2,"baseline":[],"drafts":[{}]}"""),
+            _ => project.MetadataBytes,
+        };
+        File.WriteAllBytes(metadata, before);
+        var source = fault == "replace" ? Bytes("old source") : null;
+        if (source is not null)
+        {
+            Directory.CreateDirectory(project.Resolve("source"));
+            File.WriteAllBytes(project.Resolve(Created), source);
+        }
+        using var transaction = EditorProjectTransaction.Open(project.Root);
+        Assert.Throws<Interrupted>(() =>
+            transaction.Commit(
+                [
+                    new(Created, source, Bytes("new source")),
+                    new(EditorProject.MetadataFile, before, project.SerializeDrafts([])),
+                ],
+                checkpoint: (file, applied) =>
+                {
+                    if (file == "pending.json" && applied == (rollback ? 2 : 1))
+                        throw new Interrupted();
+                }
+            )
+        );
+
+        // Stop between the two moves of a replacement or its rollback.
+        if (rollback)
+        {
+            File.Move(metadata, project.Resolve(Journal + "1.displaced"));
+            File.Copy(
+                project.Resolve(Journal + "1.before"),
+                project.Resolve(Journal + "1.restore")
+            );
+        }
+        else
+        {
+            File.Move(metadata, project.Resolve(Journal + "1.before"));
+        }
+        Assert.Equal(!rollback, File.Exists(project.Resolve(Journal + "1.stage")));
+        Assert.True(File.Exists(project.Resolve(".editor/write.lock")));
+        return project;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RequireProjectRootRecoversMissingMetadataUnderTheWriterLock(bool rollback)
+    {
+        var project = InterruptMetadataReplacement(rollback);
+        Assert.False(File.Exists(project.Resolve(EditorProject.MetadataFile)));
+        var root = EditorProject.RequireProjectRoot(project.Root);
+        Assert.Equal(project.Root, root);
+        Assert.Equal(
+            project.MetadataBytes,
+            File.ReadAllBytes(project.Resolve(EditorProject.MetadataFile))
+        );
+        Assert.False(File.Exists(project.Resolve(Created)));
+        Assert.False(Directory.Exists(project.Resolve(".editor/transaction")));
+        Assert.True(File.Exists(project.Resolve(".editor/write.lock")));
+        using var transaction = EditorProjectTransaction.Open(root);
+        Assert.Equal(project.MetadataBytes, EditorProject.Open(root).MetadataBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingMetadataRecoveryCanRetryAfterALockedBackup(bool replacement)
+    {
+        var project = InterruptMetadataReplacement(false, replacement ? "replace" : null);
+        if (replacement)
+            File.WriteAllText(project.Resolve(Created), "old source");
+        else
+            File.Delete(project.Resolve(Created));
+        using (File.OpenRead(project.Resolve(Journal + "1.before")))
+        {
+            Assert.Throws<IOException>(() => EditorProject.RequireProjectRoot(project.Root));
+        }
+        Assert.Equal(
+            replacement ? "old source" : "",
+            File.ReadAllText(project.Resolve(Journal + "0.stage"))
+        );
+        File.WriteAllText(project.Resolve(Created), "new external file");
+
+        var root = EditorProject.RequireProjectRoot(project.Root);
+
+        Assert.Equal(project.MetadataBytes, EditorProject.Open(root).MetadataBytes);
+        Assert.Equal("new external file", File.ReadAllText(project.Resolve(Created)));
+        Assert.False(Directory.Exists(project.Resolve(".editor/transaction")));
+    }
+
+    [Theory]
+    [InlineData(false, "1.before")]
+    [InlineData(false, "1.stage")]
+    [InlineData(true, "1.restore")]
+    [InlineData(true, "1.displaced")]
+    [InlineData(false, "missing-before")]
+    [InlineData(false, "missing-stage")]
+    [InlineData(true, "missing-restore")]
+    [InlineData(true, "missing-displaced")]
+    [InlineData(false, "missing-lock")]
+    [InlineData(false, "competing-marker")]
+    [InlineData(false, "invalid-json")]
+    [InlineData(true, "invalid-draft")]
+    [InlineData(false, "missing-path")]
+    [InlineData(false, "0.before")]
+    [InlineData(true, "99.before")]
+    [InlineData(false, "unrelated.txt")]
+    public void RequireProjectRootRejectsInvalidMetadataRecoveryWithoutWriting(
+        bool rollback,
+        string fault
+    )
+    {
+        var project = InterruptMetadataReplacement(rollback, fault);
+        switch (fault)
+        {
+            case "missing-lock":
+                File.Delete(project.Resolve(".editor/write.lock"));
+                break;
+            case "competing-marker":
+                File.Copy(
+                    project.Resolve(Journal + "pending.json"),
+                    project.Resolve(Journal + "committed.json")
+                );
+                break;
+            case "invalid-json":
+            case "invalid-draft":
+            case "missing-path":
+                break; // The journal hash matches the malformed preimage.
+            default:
+                if (fault.StartsWith("missing-", StringComparison.Ordinal))
+                    File.Delete(project.Resolve(Journal + "1." + fault["missing-".Length..]));
+                else
+                    File.WriteAllText(project.Resolve(Journal + fault), "wrong hash");
+                break;
+        }
+
+        (string, string)[] Snapshot() =>
+            Directory
+                .EnumerateFiles(project.Root, "*", SearchOption.AllDirectories)
+                .Order(StringComparer.Ordinal)
+                .Select(path => (path, EditorProject.HashFile(path)))
+                .ToArray();
+
+        var before = Snapshot();
+        Assert.Throws<InvalidDataException>(() => EditorProject.RequireProjectRoot(project.Root));
+        Assert.Equal(before, Snapshot());
+        Assert.Throws<InvalidDataException>(() =>
+        {
+            using var transaction = EditorProjectTransaction.Open(project.Root);
+        });
+        Assert.Equal(before, Snapshot());
     }
 
     [Theory]

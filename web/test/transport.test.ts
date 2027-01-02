@@ -96,48 +96,48 @@ describe("WebView2Transport", () => {
   it("never treats a notice with stray response fields as a reply or progress", async () => {
     const progress = vi.fn();
     const listener = vi.fn();
-    const method = "host.editor.liveBatch";
+    const method = "host.tia.attachmentChanged";
     transport.subscribe(method, listener);
-    const pending = transport.request("host.editor.liveLinkResult", { id: "batch" }, { onProgress: progress });
-    const mixed = { method, params: { id: "batch" }, id: "req-1" };
+    const pending = transport.request("host.tia.status", undefined, { onProgress: progress });
+    const status = { attachment: "attached", revision: 1, offlineWorkspaceId: null };
+    const mixed = { method, params: status, id: "req-1" };
     webview.emit({ ...mixed, progress: { done: 1 } });
     webview.emit(JSON.stringify({ ...mixed, ok: true, result: "not a response" }));
-    webview.emit({ id: "req-1", ok: true, result: { accepted: true } });
-    await expect(pending).resolves.toEqual({ accepted: true });
+    webview.emit({ id: "req-1", ok: true, result: status });
+    await expect(pending).resolves.toEqual(status);
     expect(progress).not.toHaveBeenCalled();
     expect(listener).not.toHaveBeenCalled();
   });
 
-  it("keeps live batch listeners independent of concurrent result acknowledgements", async () => {
+  it("keeps TIA attachment notices independent of concurrent status requests", async () => {
     vi.useFakeTimers();
-    const notice = "host.editor.liveBatch";
-    const reply = "host.editor.liveLinkResult";
+    const notice = "host.tia.attachmentChanged";
     const first = vi.fn();
     const second = vi.fn();
     const unsubscribe = transport.subscribe(notice, first);
     transport.subscribe(notice, second);
-    const batch = { id: "req-2", sessionId: "editor" };
-    const next = { id: "req-1", sessionId: "editor" };
-    const a = transport.request(reply, { ...batch, result: { ok: true } });
-    const b = transport.request(reply, { ...next, result: { ok: false } });
-    const expired = transport.request(reply, { id: "previous" }, { timeoutMs: 10 });
+    const attached = { attachment: "attached", revision: 1, offlineWorkspaceId: null };
+    const lost = { attachment: "lost", revision: 2, offlineWorkspaceId: "req-1" };
+    const a = transport.request("host.tia.status");
+    const b = transport.request("host.tia.status");
+    const expired = transport.request("host.tia.status", undefined, { timeoutMs: 10 });
 
-    webview.emit({ method: notice, params: batch });
+    webview.emit({ method: notice, params: attached });
     webview.emit({ id: "stale", ok: true, result: "ignored" });
-    webview.emit({ id: "req-2", ok: true, result: { accepted: false } });
+    webview.emit({ id: "req-2", ok: true, result: lost });
     webview.emit({ id: "req-2", ok: false, error: { code: "duplicate" } });
-    await expect(b).resolves.toEqual({ accepted: false });
+    await expect(b).resolves.toEqual(lost);
 
     unsubscribe();
-    webview.emit(JSON.stringify({ method: notice, params: next }));
-    expect(first).toHaveBeenCalledExactlyOnceWith(batch);
-    expect(second.mock.calls).toEqual([[batch], [next]]);
+    webview.emit(JSON.stringify({ method: notice, params: lost }));
+    expect(first).toHaveBeenCalledExactlyOnceWith(attached);
+    expect(second.mock.calls).toEqual([[attached], [lost]]);
     const timedOut = expect(expired).rejects.toMatchObject({ code: "timeout" });
     await vi.advanceTimersByTimeAsync(10);
     await timedOut;
     webview.emit({ id: "req-3", ok: true, result: "too late" });
-    webview.emit({ id: "req-1", ok: true, result: { accepted: true } });
-    await expect(a).resolves.toEqual({ accepted: true });
+    webview.emit({ id: "req-1", ok: true, result: attached });
+    await expect(a).resolves.toEqual(attached);
     expect(vi.getTimerCount()).toBe(0);
   });
 

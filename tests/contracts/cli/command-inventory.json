@@ -1,0 +1,39 @@
+{
+  "offline": {
+    "Help": ["help", "help-short", "help-word"],
+    "Invalid": ["invalid-command", "invalid-vci-json"],
+    "VciInventory": ["vci-inventory"],
+    "VciBundle": ["vci-bundle"],
+    "GraphicsProbe": ["graphics-probe-missing"],
+    "FaceplatesAdd": ["faceplates-add-missing"],
+    "FaceplatesList": ["faceplates-list"],
+    "FaceplatesSelect": ["faceplates-select-missing"],
+    "FaceplatesInspect": ["faceplates-inspect-missing"],
+    "FaceplatesRegister": ["faceplates-register-missing"],
+    "EditScreenFile": ["edit-screen-file", "screen-file-missing"],
+    "ProjectCreate": ["project-create"],
+    "ProjectInspect": ["project-inspect", "project-inspect-objects", "project-inspect-invalid-kind"],
+    "ProjectApply": ["project-apply", "project-apply-dry-run", "project-apply-retired-option"],
+    "ProjectUndo": ["project-undo-empty"],
+    "ProjectDiff": ["project-diff"],
+    "ProjectCheck": ["project-check", "screen-check"],
+    "RenderScreen": ["render-invalid-output"],
+    "TiaPlan": ["tia-plan-overlap", "tia-plan-missing"],
+    "TiaVerify": ["tia-verify-pair", "tia-verify-missing"],
+    "DescribeItemType": ["describe-item-type", "describe-item-type-missing"]
+  },
+  "worker-double": {
+    "WorkerPing": ["worker-ping"],
+    "WorkerListPortals": ["worker-list-portals"],
+    "VciBundleLive": ["vci-bundle-live"],
+    "LiveDevices": ["live-devices"],
+    "LiveProbeDefaults": ["live-probe-defaults-refused"],
+    "LiveCompile": ["live-compile-refused"]
+  },
+  "desktop": {
+    "RenderScreen": ["render-screen"]
+  },
+  "integration": {
+    "Doctor": ["doctor"]
+  }
+}

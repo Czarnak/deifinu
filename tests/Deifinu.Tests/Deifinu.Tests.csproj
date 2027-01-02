@@ -5,6 +5,9 @@
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RootNamespace>Deifinu.Tests</RootNamespace>
+    <ManagedCliReference Condition="'$(ManagedCliReference)' == ''">true</ManagedCliReference>
+    <DefineConstants Condition="'$(ManagedCliReference)' == 'true'">$(DefineConstants);MANAGED_CLI_REFERENCE</DefineConstants>
+    <OutputPath Condition="'$(ManagedCliReference)' != 'true'">bin\Independent\$(Configuration)\</OutputPath>
   </PropertyGroup>
 
   <ItemGroup>
@@ -24,7 +27,15 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\Deifinu.Contracts\Deifinu.Contracts.csproj" />
     <ProjectReference Include="..\..\src\Deifinu.Core\Deifinu.Core.csproj" />
-    <ProjectReference Include="..\..\src\Deifinu.Cli\Deifinu.Cli.csproj" />
+    <ProjectReference Condition="'$(ManagedCliReference)' == 'true'" Include="..\..\src\Deifinu.Cli\Deifinu.Cli.csproj" />
+  </ItemGroup>
+
+  <!-- Keep the original in-process reference tests until the release switch.
+       The independent build has no managed CLI assembly or ClearScript host. -->
+  <ItemGroup Condition="'$(ManagedCliReference)' != 'true'">
+    <Compile Remove="Cli\Managed\**\*.cs" />
+    <Compile Remove="Cli\CliAppTests.cs;Cli\CliParserTests.cs;Cli\CliProcessTests.cs" />
+    <Compile Remove="Cli\CliCompileTests.cs;Cli\CliProbeDefaultsTests.cs;Cli\CliLiveTests.cs;Cli\CliLiveBundleTests.cs" />
   </ItemGroup>
 
   <!--

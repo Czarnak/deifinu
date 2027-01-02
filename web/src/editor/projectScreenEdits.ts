@@ -34,7 +34,7 @@ export async function planProjectScreenEdits(
   bundle?: OpenedBundle,
   onSeriesPreview?: (preview: readonly SeriesPreviewRow[]) => void,
 ): Promise<ProjectChange[]> {
-  const { changes, result } = await planProjectScreenEditBatch(entries, screen, viewPath, operations, bundle, "ui");
+  const { changes, result } = await planProjectScreenEditBatch(entries, screen, viewPath, operations, bundle);
   if (result.diagnostics.some(({ severity }) => severity === "error")) {
     throw new Error(result.diagnostics.map(({ message }) => message).join("\n"));
   }
@@ -44,7 +44,7 @@ export async function planProjectScreenEdits(
 
 export async function planProjectScreenEditBatch(
   entries: readonly BundleEntry[], screen: ScreenView, viewPath: string,
-  operations: readonly ScreenEditOperation[], bundle?: OpenedBundle, mode: "ui" | "live" = "live",
+  operations: readonly ScreenEditOperation[], bundle?: OpenedBundle,
 ): Promise<{ changes: ProjectChange[]; result: ScreenEditResult }> {
   if (!screen.sourcePath.toLowerCase().endsWith(screenSuffix)) throw new Error("This screen has no editable VCI source.");
   const files = new Map(entries.map((entry) => [entry.path, entry]));
@@ -98,9 +98,9 @@ export async function planProjectScreenEditBatch(
   const companion = (suffix: string) => members.find((member) => member.suffix === suffix)?.path ?? stem + suffix;
   const paths = { text: companion(screenTextSuffix), font: companion(screenFontSuffix),
     event: companion(screenEventSuffix), trigger: companion(screenTriggerSuffix) };
-  // Only UI-only edits can skip an unrelated script. Live batches use the entire checked package.
-  const eventOnly = mode === "ui" && operations.length > 0 && operations.every(operation => operation.op === "setEvent");
-  const propertyOnly = mode === "ui" && operations.length > 0 && operations.every(operation => operation.op === "setPropertyScript");
+  // Editing one script module does not require decoding the unrelated companion.
+  const eventOnly = operations.length > 0 && operations.every(operation => operation.op === "setEvent");
+  const propertyOnly = operations.length > 0 && operations.every(operation => operation.op === "setPropertyScript");
   const [source, text, font, event, trigger] = await Promise.all([
     sourceFile(files.get(sourcePath)), sourceFile(files.get(paths.text)),
     sourceFile(files.get(paths.font)), propertyOnly ? undefined : sourceFile(files.get(paths.event)),

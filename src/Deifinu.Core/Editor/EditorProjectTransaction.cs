@@ -33,27 +33,15 @@ internal sealed class EditorProjectTransaction : IDisposable
 
     public static EditorProjectTransaction Open(string root)
     {
-        Directory.CreateDirectory(EditorProjectPaths.Resolve(root, EditorDirectory));
-        var path = EditorProjectPaths.Resolve(root, EditorDirectory + "/write.lock");
-        FileStream writerLock;
-        try
+        var metadata = EditorProjectPaths.Resolve(root, EditorProject.MetadataFile);
+        var recovering = !File.Exists(metadata) && Directory.Exists(
+            EditorProjectPaths.Resolve(root, TransactionDirectory)
+        );
+        if (!recovering)
         {
-            writerLock = File.Open(
-                path,
-                FileMode.OpenOrCreate,
-                FileAccess.ReadWrite,
-                FileShare.None
-            );
+            Directory.CreateDirectory(EditorProjectPaths.Resolve(root, EditorDirectory));
         }
-        catch (IOException exception) when ((exception.HResult & 0xFFFF) is 32 or 33)
-        {
-            throw new IOException(
-                "The project is in use by another Deifinu command. Try again when it finishes.",
-                exception
-            );
-        }
-
-        var transaction = new EditorProjectTransaction(root, writerLock);
+        var transaction = Acquire(root, recovering ? FileMode.Open : FileMode.OpenOrCreate);
         try
         {
             transaction.Recover();
@@ -63,6 +51,48 @@ internal sealed class EditorProjectTransaction : IDisposable
         {
             transaction.Dispose();
             throw;
+        }
+    }
+
+    private static EditorProjectTransaction Acquire(string root, FileMode mode)
+    {
+        var path = EditorProjectPaths.Resolve(root, EditorDirectory + "/write.lock");
+        if (mode == FileMode.Open && !File.Exists(path))
+        {
+            throw new InvalidDataException("The interrupted save is missing its writer lock.");
+        }
+        try
+        {
+            return new(root, File.Open(path, mode, FileAccess.ReadWrite, FileShare.None));
+        }
+        catch (IOException exception) when ((exception.HResult & 0xFFFF) is 32 or 33)
+        {
+            throw new IOException(
+                "The project is in use by another Deifinu command. Try again when it finishes.",
+                exception
+            );
+        }
+    }
+
+    // A replacement may stop with project.json in the journal. Never create
+    // a lock or run normal journal cleanup in a folder we cannot identify.
+    public static void RecoverMissingMetadata(string root)
+    {
+        if (
+            !File.Exists(EditorProjectPaths.Resolve(root, EditorDirectory + "/write.lock"))
+            || !File.Exists(EditorProjectPaths.Resolve(root, Manifest))
+            || !File.Exists(
+                EditorProjectPaths.Resolve(root, TransactionDirectory + "/" + PendingJournal)
+            )
+        )
+        {
+            return;
+        }
+
+        using var transaction = Acquire(root, FileMode.Open);
+        if (!Path.Exists(EditorProjectPaths.Resolve(root, EditorProject.MetadataFile)))
+        {
+            transaction.Recover();
         }
     }
 
@@ -271,10 +301,19 @@ internal sealed class EditorProjectTransaction : IDisposable
         }
 
         var pending = JournalPath(PendingJournal);
+        var requireMetadata = !File.Exists(EditorProjectPaths.Resolve(_root, EditorProject.MetadataFile));
+        if (requireMetadata && !File.Exists(pending))
+        {
+            return;
+        }
         if (File.Exists(pending))
         {
-            var items = ReadJournal(pending);
+            var items = ReadJournal(pending, requireMetadata);
             ResolveTargets(items, new Lazy<HashSet<string>>(() => RecoveryViewPaths(items)));
+            if (requireMetadata)
+            {
+                VerifyMetadataReplacement(items);
+            }
             var conflicts = new List<string>();
             for (var index = items.Length - 1; index >= 0; index--)
             {
@@ -305,6 +344,123 @@ internal sealed class EditorProjectTransaction : IDisposable
         }
 
         ClearTransactionDirectory();
+    }
+
+    private void VerifyMetadataReplacement(JournalItem[] items)
+    {
+        var index = Array.FindIndex(items, item => item.Path == EditorProject.MetadataFile);
+        if (
+            index < 0
+            || items[index] is not { BeforeHash: { } before, AfterHash: { } after }
+            || !File.Exists(EditorProjectPaths.Resolve(_root, Manifest))
+            || Path.Exists(EditorProjectPaths.Resolve(_root, EditorProject.MetadataFile))
+        )
+        {
+            throw new InvalidDataException("The interrupted save cannot restore project metadata.");
+        }
+
+        var restore = JournalPath($"{index}.restore");
+        var displaced = JournalPath($"{index}.displaced");
+        ValidateCopy(Before(index), before);
+        if (Path.Exists(restore) || Path.Exists(displaced))
+        {
+            if (Path.Exists(Staged(index)))
+            {
+                throw new InvalidDataException(
+                    "The interrupted metadata replacement is ambiguous."
+                );
+            }
+            ValidateCopy(restore, before);
+            ValidateCopy(displaced, after);
+        }
+        else
+        {
+            ValidateCopy(Staged(index), after);
+        }
+        VerifyJournalFiles(items);
+
+        void ValidateCopy(string path, string expected)
+        {
+            if (!File.Exists(path))
+            {
+                throw new InvalidDataException("The interrupted save is missing project metadata.");
+            }
+            var bytes = EditorProject.ReadProjectJsonBytes(path);
+            if (Hash(bytes) != expected)
+            {
+                throw new InvalidDataException("The interrupted save metadata has changed.");
+            }
+            try
+            {
+                EditorProject.ValidateMetadata(_root, bytes);
+            }
+            catch (JsonException exception)
+            {
+                throw new InvalidDataException(
+                    "The interrupted save metadata is invalid.",
+                    exception
+                );
+            }
+        }
+    }
+
+    // Unknown files or backups not accounted for by this save must survive.
+    // Check the whole directory before Restore can remove any entry.
+    private void VerifyJournalFiles(JournalItem[] items)
+    {
+        var directory = EditorProjectPaths.Resolve(_root, TransactionDirectory);
+        var manifest = Array.Find(items, item => item.Path == Manifest);
+        foreach (var entry in Directory.EnumerateFileSystemEntries(directory))
+        {
+            var name = Path.GetFileName(entry);
+            if (name == PendingJournal)
+            {
+                continue;
+            }
+            string? expected = name switch
+            {
+                BeforeManifest => manifest?.BeforeHash ?? items[0].UnchangedManifestHash,
+                AfterManifest => manifest?.AfterHash,
+                _ => null,
+            };
+            if (
+                int.TryParse(Path.GetFileNameWithoutExtension(name), out var i)
+                && i >= 0
+                && i < items.Length
+                && name == $"{i}{Path.GetExtension(name)}"
+            )
+            {
+                expected = Path.GetExtension(name) switch
+                {
+                    ".before" or ".restore" => items[i].BeforeHash,
+                    ".stage" or ".displaced" => items[i].AfterHash,
+                    _ => null,
+                };
+            }
+            if (expected is not null && File.Exists(entry))
+            {
+                var hash = HashFile(JournalPath(name));
+                if (hash == expected)
+                {
+                    continue;
+                }
+
+                // A previous rollback may have re-established the unpublished
+                // state. This marker never authorizes touching the target again.
+                if (
+                    (uint)i < (uint)items.Length
+                    && name == $"{i}.stage"
+                    && hash == (items[i].BeforeHash ?? Hash([]))
+                    && !Path.Exists(Before(i))
+                    && !Path.Exists(JournalPath($"{i}.restore"))
+                    && !Path.Exists(JournalPath($"{i}.displaced"))
+                )
+                {
+                    continue;
+                }
+            }
+            throw new InvalidDataException("The interrupted save has unexpected files.");
+        }
     }
 
     private bool Restore(int index, string target, JournalItem item)
@@ -638,9 +794,13 @@ internal sealed class EditorProjectTransaction : IDisposable
             .SelectMany(EditorProject.ViewPaths)
             .ToHashSet(StringComparer.Ordinal);
 
-    private static JournalItem[] ReadJournal(string path)
+    private static JournalItem[] ReadJournal(string path, bool requireMetadata)
     {
         using var stream = File.OpenRead(path);
+        if (requireMetadata && stream.Length > 16 * 1024 * 1024)
+        {
+            throw new InvalidDataException("The interrupted save journal is too large.");
+        }
         var items = JsonSerializer.Deserialize<JournalItem[]>(stream);
         if (
             items is not { Length: > 0 }

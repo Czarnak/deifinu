@@ -199,7 +199,14 @@ public sealed class HostBridgeTests
             () => new(),
             editorOptions: new(() => null, () => null, () => null)
         );
-        foreach (var method in new[] { HostMethods.TiaAttachmentChanged, "host.editor.liveBatch", "host.editor.unknown" })
+        foreach (var method in new[]
+        {
+            HostMethods.TiaAttachmentChanged,
+            "host.editor.setLiveLink",
+            "host.editor.liveBatch",
+            "host.editor.liveLinkResult",
+            "host.editor.unknown",
+        })
         {
             var response = Send(bridge, method);
             Assert.Equal("vci", response.Id);

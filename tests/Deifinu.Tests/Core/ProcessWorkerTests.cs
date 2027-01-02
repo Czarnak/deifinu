@@ -66,10 +66,9 @@ public sealed class ProcessWorkerTests
     [Fact]
     public async Task AKilledWorkerProcessIsReplacedAndTheCacheReverifiedOnTheNextRequest()
     {
-        // Keep the launch fixture beside the test worker, within the writable build output.
-        var temporary = Directory.CreateDirectory(
-            Path.Combine(AppContext.BaseDirectory, $"dw-{Guid.NewGuid():N}")
-        );
+        // The .NET Framework worker must load its configuration and dependencies
+        // below a 64-character cache key, even in a deeply nested test checkout.
+        var temporary = Directory.CreateTempSubdirectory("dw-");
         try
         {
             var paths = ApplicationPaths.Resolve(

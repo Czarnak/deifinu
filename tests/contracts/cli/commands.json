@@ -1,0 +1,417 @@
+[
+  {
+    "id": "help",
+    "kind": "Help",
+    "args": ["--help"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": false,
+    "response": "Write the complete command usage to stdout.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "help-short",
+    "kind": "Help",
+    "args": ["-h"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": false,
+    "response": "Write the same usage as --help to stdout.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "help-word",
+    "kind": "Help",
+    "args": ["help"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": false,
+    "response": "Write the same usage as --help to stdout.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "invalid-command",
+    "kind": "Invalid",
+    "args": ["--version"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": false,
+    "response": "Write usage to stderr and keep stdout empty.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "invalid-vci-json",
+    "kind": "Invalid",
+    "args": ["vci", "bundle", "--json"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Report usageError and invalid-arguments on stdout and usage on stderr.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "doctor",
+    "kind": "Doctor",
+    "args": ["doctor", "--json"],
+    "environment": "integration",
+    "exitCode": 0,
+    "json": true,
+    "response": "On a machine with all prerequisites, report checks with no failed status.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "worker-ping",
+    "kind": "WorkerPing",
+    "args": ["worker", "ping"],
+    "environment": "worker-double",
+    "exitCode": 0,
+    "json": false,
+    "response": "Report the fake worker version, protocol, framework and bitness.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "worker-list-portals",
+    "kind": "WorkerListPortals",
+    "args": ["worker", "list-portals"],
+    "environment": "worker-double",
+    "exitCode": 0,
+    "json": false,
+    "response": "Report no running portals for an empty fake worker response.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "vci-inventory",
+    "kind": "VciInventory",
+    "args": ["vci", "inventory", "{root}/vci", "--json"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report the VCI language, inventory counts and diagnostics.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "vci-bundle",
+    "kind": "VciBundle",
+    "args": ["vci", "bundle", "{root}/vci", "{root}/output.deifinu", "--vci-only", "--json"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "bench": true,
+    "response": "Report success, destination, graphics and diagnostics. Keep progress off stdout.",
+    "effects": "Create output.deifinu with a manifest, inventory, retained sources and projected screen files."
+  },
+  {
+    "id": "vci-bundle-live",
+    "kind": "VciBundleLive",
+    "args": ["vci", "bundle", "--live", "--pid", "1234", "--device", "DemoPanel", "{root}/live.deifinu", "--vci-only", "--json"],
+    "environment": "worker-double",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report the bundle result on stdout and warnings on stderr.",
+    "effects": "Create live.deifinu using a simulated export. Leave the simulated device unchanged."
+  },
+  {
+    "id": "graphics-probe-missing",
+    "kind": "GraphicsProbe",
+    "args": ["graphics", "probe", "{root}/Saved"],
+    "environment": "offline",
+    "exitCode": 1,
+    "json": false,
+    "response": "Report the missing Saved directory on stderr.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "faceplates-add-missing",
+    "kind": "FaceplatesAdd",
+    "args": ["faceplates", "add", "{root}/registry", "{root}/capture"],
+    "environment": "offline",
+    "exitCode": 1,
+    "json": false,
+    "response": "Report the missing capture directory on stderr.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "faceplates-list",
+    "kind": "FaceplatesList",
+    "args": ["faceplates", "list", "{root}/registry", "--json"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report the registry name and an empty entries array.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "faceplates-select-missing",
+    "kind": "FaceplatesSelect",
+    "args": ["faceplates", "select", "{root}/registry", "Demo_V_1_0", "0000000000000000000000000000000000000000000000000000000000000000"],
+    "environment": "offline",
+    "exitCode": 1,
+    "json": false,
+    "response": "Reject selection of a definition absent from the registry on stderr.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "faceplates-inspect-missing",
+    "kind": "FaceplatesInspect",
+    "args": ["faceplates", "inspect", "{root}/registry", "{root}/Saved", "--type", "Demo_V_1_0", "--json"],
+    "environment": "offline",
+    "exitCode": 1,
+    "json": false,
+    "response": "Report the missing Saved directory on stderr before writing any inspection JSON.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "faceplates-register-missing",
+    "kind": "FaceplatesRegister",
+    "args": ["faceplates", "register", "{root}/registry", "{root}/Saved", "--review", "0000000000000000000000000000000000000000000000000000000000000000", "--select", "Demo_V_1_0", "0000000000000000000000000000000000000000000000000000000000000000", "--select", "Other_V_1_0", "0000000000000000000000000000000000000000000000000000000000000000"],
+    "environment": "offline",
+    "exitCode": 1,
+    "json": false,
+    "response": "Accept both selection pairs and report the missing Saved directory on stderr.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "live-devices",
+    "kind": "LiveDevices",
+    "args": ["live", "devices", "--pid", "1234", "--json"],
+    "environment": "worker-double",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report fake process and project identity, dirty state, devices and warnings.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "live-probe-defaults-refused",
+    "kind": "LiveProbeDefaults",
+    "args": ["live", "probe-defaults", "--pid", "1234", "--device", "DemoPanel", "{root}/defaults"],
+    "environment": "worker-double",
+    "exitCode": 2,
+    "json": false,
+    "response": "Require --allow-project-changes on stderr before opening a worker.",
+    "effects": "No worker call, scratch screen or defaults directory."
+  },
+  {
+    "id": "live-compile-refused",
+    "kind": "LiveCompile",
+    "args": ["live", "compile", "--pid", "1234", "--device", "DemoPanel", "--save"],
+    "environment": "worker-double",
+    "exitCode": 2,
+    "json": false,
+    "response": "Require --allow-project-changes on stderr even with --save.",
+    "effects": "No worker call, compilation or save."
+  },
+  {
+    "id": "edit-screen-file",
+    "kind": "EditScreenFile",
+    "args": ["edit", "screen-file", "{root}/vci/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml", "--ops", "{root}/ops.json", "--out", "{root}/edited"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report the edited screen hash, changed files and diagnostics.",
+    "effects": "Write an edited copy and available companions to edited. Preserve all input bytes."
+  },
+  {
+    "id": "project-create",
+    "kind": "ProjectCreate",
+    "args": ["project", "create", "{root}/created.deifinu", "--from", "{root}/bundle"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report the created root, name, screen count and any workspace adjustments.",
+    "effects": "Create created.deifinu with retained bundle files, baseline and editor metadata."
+  },
+  {
+    "id": "project-inspect",
+    "kind": "ProjectInspect",
+    "args": ["project", "inspect", "{root}/project"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "bench": true,
+    "response": "Report project inventory and package hashes.",
+    "effects": "Create .editor/write.lock only. Preserve project sources, baseline and undo history."
+  },
+  {
+    "id": "project-inspect-objects",
+    "kind": "ProjectInspect",
+    "args": ["project", "inspect", "{root}/project", "--kind", "objects", "--screen", "Overview"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report only the selected screen object inventory.",
+    "effects": "Create .editor/write.lock only. Preserve project sources, baseline and undo history."
+  },
+  {
+    "id": "project-inspect-invalid-kind",
+    "kind": "ProjectInspect",
+    "args": ["project", "inspect", "{root}/project", "--kind", "unknown"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return an invalid_arguments editor diagnostic for the unsupported inspection kind.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "project-apply-dry-run",
+    "kind": "ProjectApply",
+    "args": ["edit", "apply", "{root}/project", "--ops", "{root}/ops.json", "--dry-run"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "bench": true,
+    "response": "Report proposed changes, package hash and diagnostics.",
+    "effects": "Create .editor/write.lock only. Preserve project sources, baseline and undo history."
+  },
+  {
+    "id": "project-apply",
+    "kind": "ProjectApply",
+    "args": ["edit", "apply", "{root}/project", "--ops", "{root}/ops.json"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "bench": true,
+    "response": "Report the saved changes, package hash and diagnostics.",
+    "effects": "Create .editor/write.lock, update the Overview source and projection, and record undo history. Preserve the baseline."
+  },
+  {
+    "id": "project-apply-retired-option",
+    "kind": "ProjectApply",
+    "args": ["edit", "apply", "{root}/project", "--ops", "{root}/ops.json", "--live"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return invalid_arguments for the retired editor flag.",
+    "effects": "Reject before opening the project or changing any file."
+  },
+  {
+    "id": "project-undo-empty",
+    "kind": "ProjectUndo",
+    "args": ["edit", "undo", "{root}/project"],
+    "environment": "offline",
+    "exitCode": 1,
+    "json": true,
+    "response": "Report nothing_to_undo for a freshly created project.",
+    "effects": "Create .editor/write.lock only. Preserve project sources, baseline and undo history."
+  },
+  {
+    "id": "project-diff",
+    "kind": "ProjectDiff",
+    "args": ["diff", "{root}/project"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Compare the saved sources against their retained baseline.",
+    "effects": "Create .editor/write.lock only. Preserve project sources, baseline and undo history."
+  },
+  {
+    "id": "project-check",
+    "kind": "ProjectCheck",
+    "args": ["check", "{root}/project"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "bench": true,
+    "response": "Report validation diagnostics for all project sources.",
+    "effects": "Create .editor/write.lock only. Preserve project sources, baseline and undo history."
+  },
+  {
+    "id": "screen-check",
+    "kind": "ProjectCheck",
+    "args": ["check", "{root}/vci/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report standalone screen validation diagnostics.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "render-screen",
+    "kind": "RenderScreen",
+    "args": ["render", "{root}/project", "--screen", "Overview", "--out", "{root}/overview.png"],
+    "environment": "desktop",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report the rendered image, layout and diagnostics.",
+    "effects": "Publish overview.png and overview.layout.json together."
+  },
+  {
+    "id": "render-invalid-output",
+    "kind": "RenderScreen",
+    "args": ["render", "{root}/project", "--screen", "Overview", "--out", "{root}/overview.jpg"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Reject the non-PNG destination before invoking the desktop.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "tia-plan-overlap",
+    "kind": "TiaPlan",
+    "args": ["tia", "plan", "{root}/project", "--target-export", "{root}/project/source", "--device", "DemoStation/DemoPanel", "--out", "{root}/plan.json"],
+    "environment": "offline",
+    "exitCode": 1,
+    "json": true,
+    "response": "Reject a target export inside the project with tia_plan_failed.",
+    "effects": "Do not publish plan.json or modify the project."
+  },
+  {
+    "id": "tia-verify-pair",
+    "kind": "TiaVerify",
+    "args": ["tia", "verify", "{root}/bundle/source/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml", "--actual", "{root}/vci/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report matching Overview packages and verification diagnostics.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "describe-item-type",
+    "kind": "DescribeItemType",
+    "args": ["describe", "item-type", "HmiButton"],
+    "environment": "offline",
+    "exitCode": 0,
+    "json": true,
+    "response": "Report HmiButton catalogue properties and events.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "describe-item-type-missing",
+    "kind": "DescribeItemType",
+    "args": ["describe", "item-type"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return an invalid_arguments editor diagnostic when the type is omitted.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "screen-file-missing",
+    "kind": "EditScreenFile",
+    "args": ["edit", "screen-file"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return an invalid_arguments editor diagnostic without a data field.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "tia-plan-missing",
+    "kind": "TiaPlan",
+    "args": ["tia", "plan"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return an invalid_arguments plan diagnostic with a null sourcePath.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "tia-verify-missing",
+    "kind": "TiaVerify",
+    "args": ["tia", "verify"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return an invalid_arguments verification diagnostic with null location and comparison fields.",
+    "effects": "No changes to project or fixture files."
+  }
+]

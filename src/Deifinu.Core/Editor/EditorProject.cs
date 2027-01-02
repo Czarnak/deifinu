@@ -75,7 +75,12 @@ internal sealed class EditorProject(
     public static string RequireProjectRoot(string path)
     {
         var root = EditorProjectPaths.FullPath(path);
-        if (!File.Exists(EditorProjectPaths.Resolve(root, MetadataFile)))
+        var metadata = EditorProjectPaths.Resolve(root, MetadataFile);
+        if (!File.Exists(metadata))
+        {
+            EditorProjectTransaction.RecoverMissingMetadata(root);
+        }
+        if (!File.Exists(metadata))
         {
             throw new InvalidDataException(
                 "This folder is not an editable project. Create one with project create."
@@ -182,13 +187,11 @@ internal sealed class EditorProject(
         };
     }
 
-    public static EditorProject Open(
-        string root,
-        IReadOnlyDictionary<string, byte[]?>? pending = null
-    )
+    internal static void ValidateMetadata(string root, byte[] bytes) =>
+        ReadMetadata(root, bytes);
+
+    private static Metadata ReadMetadata(string root, byte[] bytes)
     {
-        var metadataPath = EditorProjectPaths.Resolve(root, MetadataFile);
-        var bytes = ReadProjectJsonVersion(MetadataFile, metadataPath, pending);
         var metadata = ReadJsonContent<Metadata>(bytes);
         if (
             metadata.Version is not (1 or 2)
@@ -223,18 +226,40 @@ internal sealed class EditorProject(
             );
         }
 
+        var drafts = new HashSet<EditorProjectDraft>();
+        foreach (var draft in metadata.Drafts ?? [])
+        {
+            if (
+                draft?.SourcePath is not { Length: > 0 }
+                || draft.ViewPath is not { Length: > 0 }
+                || originals.Contains(SourcePrefix + draft.SourcePath)
+                || !drafts.Add(draft)
+            )
+            {
+                throw new InvalidDataException(
+                    "The editable project draft metadata does not match the retained screens."
+                );
+            }
+            _ = EditorProjectPaths.Resolve(root, SourcePrefix + draft.SourcePath);
+            _ = EditorProjectPaths.Resolve(root, draft.ViewPath);
+        }
+
+        return metadata;
+    }
+
+    public static EditorProject Open(
+        string root,
+        IReadOnlyDictionary<string, byte[]?>? pending = null
+    )
+    {
+        var metadataPath = EditorProjectPaths.Resolve(root, MetadataFile);
+        var bytes = ReadProjectJsonVersion(MetadataFile, metadataPath, pending);
+        var metadata = ReadMetadata(root, bytes);
         var project = OpenBundle(root, metadata.Baseline, metadata.Drafts, bytes, pending);
         var screens = project
             .Screens.Select(screen => new EditorProjectDraft(screen.SourcePath, screen.ViewPath))
             .ToHashSet();
-        if (
-            project.Drafts.Any(draft =>
-                draft is null
-                || !screens.Contains(draft)
-                || originals.Contains(SourcePrefix + draft.SourcePath)
-            )
-            || project.Drafts.Distinct().Count() != project.Drafts.Count
-        )
+        if (project.Drafts.Any(draft => !screens.Contains(draft)))
         {
             throw new InvalidDataException(
                 "The editable project draft metadata does not match the retained screens."

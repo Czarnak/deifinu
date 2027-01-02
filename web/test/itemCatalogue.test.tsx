@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { Properties } from "../src/components/Properties";
@@ -12,6 +13,12 @@ import type { ScreenNode } from "../src/generated/types";
 import { strings } from "../src/strings";
 
 describe("item catalogue", () => {
+  it("matches the complete Rust CLI catalogue to the editor descriptions", () => {
+    const snapshot = new URL("../../rust/src/edits/catalogue.json", import.meta.url);
+    const descriptions = Object.keys(itemCatalogue).map(type => JSON.parse(describeItemTypeJson(type)) as unknown);
+    expect(JSON.parse(readFileSync(snapshot, "utf8"))).toEqual(descriptions);
+  });
+
   it("keeps the original set of editable object types separate from event-only items", () => {
     expect(Object.keys(itemCatalogue).filter(type => supportsItemGeometry(type))).toEqual([
       "HmiRectangle", "HmiCircle", "HmiLine", "HmiPolyline", "HmiPolygon", "HmiEllipticalArc", "HmiTextItem",

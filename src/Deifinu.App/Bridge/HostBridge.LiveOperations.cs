@@ -12,23 +12,6 @@ public sealed partial class HostBridge
     private ulong? _navigation;
     private WebDelivery? _pendingLive;
 
-    // The local pipe enters outside RPC dispatch. Keep its owning WebView document and
-    // workspace available until the result arrives, the deadline expires or the link closes.
-    private Action? ReserveEditorBatch(int document)
-    {
-        lock (_workspaceGate)
-        {
-            if (_disposed || _closeReserved || _restartReserved || _navigation.HasValue ||
-                    document != _document || _workspaceMethod is not null || _editorBatchPending)
-                return null;
-            _editorBatchPending = true;
-            return () =>
-            {
-                lock (_workspaceGate) _editorBatchPending = false;
-            };
-        }
-    }
-
     // Called after any modal close prompt. The dispatcher can receive messages while it is open.
     internal HostRestartBlocker TryReserveClose(EditorChangeState reviewed)
     {
@@ -37,7 +20,7 @@ public sealed partial class HostBridge
             if (_disposed || _closeReserved) return HostRestartBlocker.HostClosed;
             if (_restartReserved) return HostRestartBlocker.RestartInProgress;
             if (_pendingLive is not null) return HostRestartBlocker.TiaOperation;
-            if (_editorBatchPending || _workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
+            if (_workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
                 return HostRestartBlocker.HostOperation;
             if (_editorChanges.Unsaved && _editorChanges != reviewed)
                 return HostRestartBlocker.EditorUnsaved;
@@ -55,7 +38,7 @@ public sealed partial class HostBridge
             if (_disposed || _closeReserved) return HostRestartBlocker.HostClosed;
             if (_restartReserved) return HostRestartBlocker.RestartInProgress;
             if (_pendingLive is not null) return HostRestartBlocker.TiaOperation;
-            if (_editorBatchPending || _workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
+            if (_workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
                 return HostRestartBlocker.HostOperation;
             if (_editorChanges.Unsaved) return HostRestartBlocker.EditorUnsaved;
             // Invalidate queued requests received in the document we are leaving.

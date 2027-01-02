@@ -126,7 +126,6 @@ internal sealed partial class EditorProjectBridge
     private void ClearSession()
     {
         DiscardIntake();
-        StopLiveLink();
         _watch?.Dispose();
         _watch = null;
         _session = null;

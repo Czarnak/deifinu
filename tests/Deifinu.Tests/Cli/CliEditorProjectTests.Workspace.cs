@@ -8,6 +8,7 @@ namespace Deifinu.Tests.Cli;
 public sealed partial class CliEditorProjectTests
 {
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(true, "\r\n")]
     [InlineData(false, "\n")]
     public async Task WorkspaceIntakePreservesOriginalsAndReportsOnlyAdjustedScreens(
@@ -71,6 +72,7 @@ public sealed partial class CliEditorProjectTests
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task WorkspaceIntakeRejectsALaterImpossibleScreenBeforePublication()
     {
         var export = _root.CreateSubdirectory("export").FullName;
@@ -94,6 +96,7 @@ public sealed partial class CliEditorProjectTests
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(true)]
     [InlineData(false)]
     public async Task WorkspaceIntakeKeepsCreationReportCompatibleWithoutAdjustments(bool empty)

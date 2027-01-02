@@ -1,4 +1,10 @@
 <Project>
   <Import Project="../Directory.Build.props" />
   <Import Project="../Version.props" />
+
+  <!-- The SDK's compile cache omits DebugType and DebugSymbols. Distinguish
+       packaging from regular Release builds so neither reuses the other's DLLs. -->
+  <ItemGroup Condition="'$(DeifinuPackaging)' == 'true'">
+    <CoreCompileCache Include="DeifinuPackaging=true" />
+  </ItemGroup>
 </Project>

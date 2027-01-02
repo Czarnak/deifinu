@@ -169,18 +169,12 @@ Use **Retry cleanup** if the old recovery copy remains or the desktop close warn
 updated. This retries only the unfinished steps. It leaves a newer recovery copy from another
 window in place. Unapplied script drafts stay in memory and need a separate decision before closing.
 
-### Live link
+### Review agent edits
 
-The live link starts off. Open the editable project and choose **Enable live link** to let a CLI
-running as your Windows user send batches to its draft. Use **Pause live link** to stop accepting
-batches, **Resume live link** to accept them again, or **Disable live link** to close the connection.
-**Undo** reverses the latest accepted batch in one step. Use **Save project** to write the result
-to disk. [Live CLI syntax](screen-editor-cli.md#edit-the-open-desktop-project).
-
-The CLI can use `expectHash` to check the open draft's screen YAML, text and font libraries, and
-event and trigger modules. If a checked file changes, the batch returns `stale_hash` and leaves
-the draft untouched. Review the changes together before retrying. An empty live batch reads
-the draft's current hash. Project inspection reads the last saved files.
+The CLI sees saved files. Save any changes you want the agent to build on before it inspects the
+project. A [guarded CLI edit](screen-editor-cli.md#guard-a-screen-edit-with-expecthash) checks the
+saved screen YAML, text and font libraries, and event and trigger modules. If any of those files
+has changed, the CLI returns `stale_hash`. Review the changes together before retrying.
 
 When a script or its binding changes through the CLI or on disk, **Run** can ask you to review
 the change. Check the before and after text and choose **Allow scripts** if you want to run the
@@ -288,9 +282,9 @@ tag packages cannot remove added rows or clear values set by a merge.
    field should display and the destination of a navigation button. Use a saved disposable copy
    of the TIA project and open a current capture as an editable project.
 2. Build the first half in the editor. Use the keyboard to place and move an object, cancel one
-   placement, and save. Give the agent the remaining objects and expected behavior. Watch the
-   changes arrive through the live link or the project folder. For a live batch, exercise pause,
-   resume and undo, then apply the final batch again.
+   placement, and save. Give the agent the remaining objects and expected behavior. Have it preview
+   the batch with `--dry-run`, then apply the agreed edits to the same folder. Review the affected
+   objects in the editor and resolve any overlapping changes.
 3. Review the combined draft in **Inspect and run**, resolve **Problems**, then approve the import
    through the chosen route. Read the result back and start WinCC Unified local simulation. Check
    the expected values and interactions in Runtime, then record the observed results and unresolved

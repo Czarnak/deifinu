@@ -4,11 +4,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Deifinu.App;
 using Deifinu.App.Bridge;
-using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Editor;
 using Deifinu.Core.HostMessages;
-using Deifinu.Core.Vci;
 using Xunit;
 
 namespace Deifinu.Tests.App;
@@ -242,6 +240,7 @@ public sealed class EditorProjectBridgeTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void NativeSaveRenamesAndDeletesADraftScreenInPlace()
     {
         using var host = Host();
@@ -308,13 +307,39 @@ public sealed class EditorProjectBridgeTests : IDisposable
 
         JsonElement SaveScreenChange(JsonElement descriptor, object command)
         {
-            var plan = EditorProjectDrafts.Plan(
-                EditorProject.Open(Project),
-                JsonSerializer.SerializeToElement(command, command.GetType()),
-                null,
-                ProjectView
+            // Produce the requested edit on a separate project. Only the bridge
+            // can write to the active project and create its transaction history.
+            var copy = _root.CreateSubdirectory($"{Guid.NewGuid():N}.deifinu").FullName;
+            var original = EditorProjectSnapshot.Capture(EditorProject.Open(Project));
+            foreach (var file in original.Files)
+            {
+                var target = Path.Combine(copy, file.Path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllBytes(target, original.Read(file.Path, file.Version));
+            }
+            var batch = Path.Combine(_root.FullName, "operations.json");
+            File.WriteAllText(batch, JsonSerializer.Serialize(new { operations = new[] { command } }));
+            var result = CliProcess.Run("edit", "apply", copy, "--ops", batch);
+            Assert.True(result.ExitCode == 0, $"{result.Output} {result.Error}");
+            Assert.Empty(result.Error);
+            using var report = JsonDocument.Parse(result.Output);
+            Assert.DoesNotContain(
+                report.RootElement.GetProperty("diagnostics").EnumerateArray(),
+                item => item.GetProperty("severity").GetString() == "error"
             );
-            Assert.DoesNotContain(plan.Diagnostics, item => item.Severity == "error");
+            var edited = EditorProjectSnapshot.Open(copy);
+            var before = original.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+            var after = edited.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+            var changes = before.Keys
+                .Union(after.Keys, StringComparer.Ordinal)
+                .Where(path => before.GetValueOrDefault(path) != after.GetValueOrDefault(path))
+                .Select(path => new
+                {
+                    path,
+                    base64 = after.TryGetValue(path, out var file)
+                        ? Convert.ToBase64String(edited.Read(path, file.Version))
+                        : null,
+                });
             return Descriptor(
                 Call(
                     host,
@@ -322,32 +347,12 @@ public sealed class EditorProjectBridgeTests : IDisposable
                     new
                     {
                         sessionId = descriptor.GetProperty("sessionId").GetString(),
-                        changes = plan.Changes.Select(change => new
-                        {
-                            path = change.Path,
-                            base64 = change.After is { } bytes
-                                ? Convert.ToBase64String(bytes)
-                                : null,
-                        }),
+                        changes,
                     }
                 )
             );
         }
 
-        byte[] ProjectView(ScreenDraftProjection input)
-        {
-            var projection = _root.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName;
-            foreach (var (path, bytes) in input.SourceFiles)
-            {
-                var target = Path.Combine(projection, path);
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.WriteAllBytes(target, bytes);
-            }
-            var screen = Assert.Single(VciWorkspaceReader.Read(projection).Screens);
-            return Encoding.UTF8.GetBytes(
-                ProtocolJson.Serialize(VciScreenProjector.Project(screen))
-            );
-        }
     }
 
     [Fact]
@@ -486,200 +491,6 @@ public sealed class EditorProjectBridgeTests : IDisposable
         Assert.False(result.Ok);
         Assert.False(File.Exists(Path.Combine(Project, ".editor/history.json")));
         Assert.Equal("Draft", EditorProject.Open(Project).Name);
-    }
-
-    [Fact]
-    public async Task LiveLinkDispatchesOnlyForTheCurrentOptedInEditor()
-    {
-        if (!OperatingSystem.IsWindows()) return;
-
-        var notices = new System.Threading.Channels.UnboundedChannelOptions { SingleReader = true, SingleWriter = true };
-        var notifications = System.Threading.Channels.Channel.CreateUnbounded<string>(notices);
-        using var host = new HostBridge("1.2.3", () => new(),
-            post: json => notifications.Writer.TryWrite(json),
-            editorOptions: new(() => Project, () => Project, () => null));
-        var opened = Descriptor(Call(host, "host.editor.create"));
-        var sessionId = opened.GetProperty("sessionId").GetString();
-        var request = new EditorLiveLinkRequest(JsonSerializer.SerializeToElement(new { operations = Array.Empty<object>() }), true);
-        Assert.Equal("live_link_unavailable", Assert.Single((await EditorLiveLinkClient.SendAsync(Project, request)).Diagnostics).Code);
-
-        Assert.True(Call(host, "host.editor.setLiveLink", new { sessionId, state = "on" }).Ok);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var sending = EditorLiveLinkClient.SendAsync(Project, request, deadline.Token);
-        using var notice = JsonDocument.Parse(await notifications.Reader.ReadAsync(deadline.Token));
-        Assert.Equal("host.editor.liveBatch", notice.RootElement.GetProperty("method").GetString());
-        var payload = notice.RootElement.GetProperty("params");
-        Assert.Equal(sessionId, payload.GetProperty("sessionId").GetString());
-        Assert.True(payload.GetProperty("dryRun").GetBoolean());
-        var id = payload.GetProperty("id").GetString();
-        Assert.True(Call(host, "host.editor.liveLinkResult", new { id, sessionId, result = new EditorLiveLinkResult(true, [], null, []) }).Ok);
-        Assert.True((await sending).Ok);
-
-        Assert.True(Call(host, "host.editor.setLiveLink", new { sessionId, state = "paused" }).Ok);
-        Assert.Equal("live_link_paused", Assert.Single((await EditorLiveLinkClient.SendAsync(Project, request)).Diagnostics).Code);
-        Assert.False(notifications.Reader.TryRead(out _));
-        Assert.True(Call(host, "host.editor.close", new { sessionId }).Ok);
-        Assert.Equal("live_link_unavailable", Assert.Single((await EditorLiveLinkClient.SendAsync(Project, request)).Diagnostics).Code);
-    }
-
-    [Theory]
-    [InlineData("save")]
-    [InlineData("reload")]
-    [InlineData("close")]
-    [InlineData("open")]
-    [InlineData("create")]
-    [InlineData("intake.publish")]
-    [InlineData("host close")]
-    [InlineData("navigate")]
-    [InlineData("restart")]
-    [InlineData("restart first")]
-    [InlineData("host close first")]
-    [InlineData("navigate first")]
-    public async Task LiveBatchOwnsItsSessionUntilTheMatchingReply(string conflict)
-    {
-        if (!OperatingSystem.IsWindows()) return;
-
-        var notifications = System.Threading.Channels.Channel.CreateUnbounded<string>();
-        var other = Path.Combine(_root.FullName, "Other.deifinu");
-        using var host = new HostBridge("1.2.3", () => new(),
-            post: json => notifications.Writer.TryWrite(json),
-            editorOptions: new(() => Project, () => Directory.Exists(Project) ? other : Project, () => null));
-        var opened = Descriptor(Call(host, "host.editor.create"));
-        var sessionId = opened.GetProperty("sessionId").GetString();
-        Assert.True(Call(host, "host.editor.setLiveLink", new { sessionId, state = "on" }).Ok);
-        var request = new EditorLiveLinkRequest(JsonSerializer.SerializeToElement(new { operations = Array.Empty<object>() }), true);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-
-        async Task AssertBatchDenied()
-        {
-            var denied = EditorLiveLinkClient.SendAsync(Project, request, deadline.Token);
-            using var waiting = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
-            var posted = notifications.Reader.WaitToReadAsync(waiting.Token).AsTask();
-            Assert.Same(denied, await Task.WhenAny(denied, posted));
-            waiting.Cancel();
-            Assert.Equal("editor_busy", Assert.Single((await denied).Diagnostics).Code);
-            Assert.False(notifications.Reader.TryPeek(out _));
-        }
-
-        if (conflict == "host close first")
-        {
-            Assert.Equal(HostRestartBlocker.None, host.TryReserveClose(host.EditorChanges));
-            await AssertBatchDenied();
-            return;
-        }
-        if (conflict == "navigate first")
-        {
-            Assert.Equal(HostRestartBlocker.None, host.TryNavigate(1));
-            host.NavigationCompleted(1);
-            await AssertBatchDenied();
-            return;
-        }
-        if (conflict == "restart first")
-        {
-            using var reservation = (await host.TryReserveRestartAsync(deadline.Token)).Reservation;
-            Assert.NotNull(reservation);
-            await AssertBatchDenied();
-        }
-
-        var sending = EditorLiveLinkClient.SendAsync(Project, request, deadline.Token);
-        using var notice = JsonDocument.Parse(await notifications.Reader.ReadAsync(deadline.Token));
-        var id = notice.RootElement.GetProperty("params").GetProperty("id").GetString();
-        RpcResponse Complete(string? batchId, string? owner) =>
-            Call(host, "host.editor.liveLinkResult", new { id = batchId, sessionId = owner, result = new EditorLiveLinkResult(true, [], null, []) });
-
-        Assert.Equal("live_request_expired", Complete("stale", sessionId).Error?.Code);
-        Assert.Equal("live_request_expired", Complete(id, Guid.NewGuid().ToString()).Error?.Code);
-        Assert.False(sending.IsCompleted);
-        if (conflict is "open" or "create" or "close" or "intake.publish")
-        {
-            var attempted = Call(host, $"host.editor.{conflict}", conflict == "close" ? new { sessionId } : null);
-            Assert.Equal("editor_busy", attempted.Error?.Code);
-            Assert.False(Directory.Exists(other));
-        }
-        else if (conflict == "host close")
-        {
-            Assert.Equal(HostRestartBlocker.HostOperation, host.TryReserveClose(host.EditorChanges));
-        }
-        else if (conflict == "navigate")
-        {
-            Assert.Equal(HostRestartBlocker.HostOperation, host.TryNavigate(1));
-        }
-        else if (conflict == "save")
-        {
-            Assert.Equal("editor_busy", SaveName(host, opened, "Premature").Error?.Code);
-            Assert.Equal("Draft", EditorProject.Open(Project).Name);
-        }
-        else if (conflict == "reload")
-        {
-            File.WriteAllBytes(Path.Combine(Project, "bundle.json"), Convert.FromBase64String(ManifestNamed("External")));
-            var pending = Descriptor(Call(host, "host.editor.reload", new { sessionId, force = true }));
-            var candidate = pending.GetProperty("sessionId").GetString();
-            Assert.Equal("editor_busy", Call(host, "host.editor.acceptReload", new { sessionId = candidate }).Error?.Code);
-        }
-        else if (conflict == "restart")
-        {
-            var blocked = await host.TryReserveRestartAsync(deadline.Token);
-            using var reservation = blocked.Reservation;
-            Assert.Equal(HostRestartBlocker.HostOperation, blocked.Blocker);
-            Assert.Null(reservation);
-        }
-        Assert.True(Complete(id, sessionId).Result!.Value.GetProperty("accepted").GetBoolean());
-        Assert.True((await sending).Ok);
-        Assert.Equal("live_request_expired", Complete(id, sessionId).Error?.Code);
-    }
-
-    [Fact]
-    public async Task QueuedOptInCannotBindTheOldEditorToANewDocument()
-    {
-        using var host = new HostBridge("1.2.3", () => new(), post: _ => { },
-            editorOptions: new(() => Project, () => Project, () => null));
-        var sessionId = Descriptor(Call(host, "host.editor.create")).GetProperty("sessionId").GetString();
-        var message = ProtocolJson.SerializeLine(
-            RpcRequest.Create("enable", "host.editor.setLiveLink", new { sessionId, state = "on" })
-        );
-        Assert.Equal(HostRestartBlocker.None, host.TryNavigate(1));
-        RpcResponse? reply = null;
-        await host.HandleWebMessageAsync(Source, message, json =>
-        {
-            reply = ProtocolJson.ParseResponse(json);
-            return true;
-        }, Assert.Fail, dispatchAsync: work =>
-        {
-            host.NavigationCompleted(1);
-            return Task.FromResult(work());
-        });
-        Assert.Equal(ErrorCodes.Cancelled, reply?.Error?.Code);
-    }
-
-    [Fact]
-    public async Task TimedOutResultCannotSettleTheNextLiveBatch()
-    {
-        if (!OperatingSystem.IsWindows()) return;
-
-        var notices = System.Threading.Channels.Channel.CreateUnbounded<string>();
-        using var host = new HostBridge("1.2.3", () => new(),
-            post: json => notices.Writer.TryWrite(json),
-            editorOptions: new(() => Project, () => Project, () => null) { LiveBatchTimeout = TimeSpan.FromSeconds(1) });
-        var sessionId = Descriptor(Call(host, "host.editor.create")).GetProperty("sessionId").GetString();
-        Assert.True(Call(host, "host.editor.setLiveLink", new { sessionId, state = "on" }).Ok);
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var request = new EditorLiveLinkRequest(JsonSerializer.SerializeToElement(new { operations = Array.Empty<object>() }), true);
-        RpcResponse Complete(string? id) =>
-            Call(host, "host.editor.liveLinkResult", new { id, sessionId, result = new EditorLiveLinkResult(true, [], null, []) });
-
-        var first = EditorLiveLinkClient.SendAsync(Project, request, deadline.Token);
-        using var initial = JsonDocument.Parse(await notices.Reader.ReadAsync(deadline.Token));
-        var expiredId = initial.RootElement.GetProperty("params").GetProperty("id").GetString();
-        Assert.Equal("live_link_result_unknown", Assert.Single((await first).Diagnostics).Code);
-        var second = EditorLiveLinkClient.SendAsync(Project, request, deadline.Token);
-        using var next = JsonDocument.Parse(await notices.Reader.ReadAsync(deadline.Token));
-        var id = next.RootElement.GetProperty("params").GetProperty("id").GetString();
-        Assert.NotEqual(expiredId, id);
-        Assert.Equal("live_request_expired", Complete(expiredId).Error?.Code);
-        Assert.False(second.IsCompleted);
-        Assert.True(Complete(id).Ok);
-        Assert.Equal("live_request_expired", Complete(id).Error?.Code);
-        Assert.True((await second).Ok);
     }
 
     private RpcResponse SaveName(HostBridge host, JsonElement project, string name) =>
