@@ -65,6 +65,196 @@ fn setup() -> Result<(tempfile::TempDir, Project, Registry)> {
 }
 
 #[test]
+fn desktop_undo_restores_packages_screen_resources_and_name_together() -> Result<()> {
+    let (_temp, project, registry) = setup()?;
+    let plan = project.prepare_embed(&registry, PARENT)?;
+    let mut full: Value = serde_json::from_slice(plan.changes[MANIFEST].as_deref().unwrap())?;
+    let resources = [
+        (
+            "source/Device/HMI tags/Controls.hmi.yml",
+            "#Version: 2.0\nTagTables: { Controls: { SimpleTags: { Motor: { DataType: Bool } } } }",
+        ),
+        (
+            "source/Device/Scripts/Motor.hmi.yml",
+            "#Version: 2.0\nScriptModules: { Motor: { ScriptFile: Motor.hmi.js } }",
+        ),
+        (
+            "source/Device/Scripts/Motor.hmi.js",
+            "export function read() {}",
+        ),
+    ];
+    full["name"] = json!("Renamed project");
+    full["contents"]["resources"] = json!(resources.map(|(path, _)| path));
+    full["registry"] = json!("Desktop registry");
+    full["producer"] = json!({"name":"Deifinu","version":"0.1.0"});
+    let mut view = serde_json::from_slice::<Value>(plan.changes[SCREEN].as_deref().unwrap())?;
+    view["width"] = json!(480);
+    let source = format!("source/{SOURCE}");
+    let mut document = project.json(&source)?;
+    document["Screens"]["Main"]["Width"] = json!(480);
+
+    // The desktop places each file, manifest link and screen pin beneath
+    // faceplates/<sequence>/<hash> rather than the library's registry folder.
+    let mut manifest = full.to_string();
+    let mut screen = view.to_string();
+    let mut files = vec![];
+    for (path, text) in resources {
+        files.push(journal::Change {
+            path: path.into(),
+            before: None,
+            after: Some(text.as_bytes().to_vec()),
+        });
+    }
+    for (i, entry) in entries(&full)?.iter().enumerate() {
+        let hash = field(entry, "contentHash")?;
+        let old = format!("{PREFIX}{hash}/");
+        let folder = format!("faceplates/{:04}/{hash}/", i + 1);
+        manifest = manifest.replace(&old, &folder);
+        screen = screen.replace(&old, &folder);
+        for path in plan.assets.iter().filter(|path| path.starts_with(&old)) {
+            files.push(journal::Change {
+                path: path.replace(&old, &folder),
+                before: None,
+                after: plan.changes[path].clone(),
+            });
+        }
+    }
+    for (path, data) in [
+        (MANIFEST, manifest.into_bytes()),
+        (SCREEN, screen.into_bytes()),
+        (&source, serde_json::to_vec(&document)?),
+    ] {
+        files.push(journal::Change {
+            path: path.into(),
+            before: Some(project.read(path)?),
+            after: Some(data),
+        });
+    }
+    let history = history::record(&project, &files, None)?;
+    let mut inverse = Changes::new();
+    for file in &files {
+        let path = project.root().join(&file.path);
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, file.after.as_ref().unwrap())?;
+        inverse.insert(file.path.clone(), file.before.clone());
+    }
+    fs::write(project.root().join(HISTORY), history.change.after.unwrap())?;
+    let saved = Project::open(project.root())?;
+    let assets = undo_assets(&saved, &inverse)?;
+    assert_eq!(assets.len(), 3);
+    let graphic = assets.iter().find(|p| p.ends_with(".png")).unwrap();
+    let mut incomplete = inverse.clone();
+    incomplete.remove(graphic);
+    assert!(undo_assets(&saved, &incomplete).is_err());
+    incomplete.retain(|path, _| !reserved(path));
+    assert!(undo_assets(&saved, &incomplete).is_err());
+    let mut ordinary = Changes::from([(MANIFEST.to_owned(), Some(saved.read(MANIFEST)?))]);
+    assert!(undo_assets(&saved, &ordinary)?.is_empty());
+    ordinary.insert(graphic.clone(), None);
+    assert!(undo_assets(&saved, &ordinary).is_err());
+    let mut modified = inverse.clone();
+    modified.insert(graphic.clone(), Some(b"replacement".to_vec()));
+    assert!(undo_assets(&saved, &modified).is_err());
+    for path in [
+        "screens/unrelated.json",
+        "source/Other.screen.hmi.yml",
+        "source/Device/HMI tags/Unlisted.hmi.yml",
+        "source/Device/Scripts/Unlisted.hmi.js",
+        "faceplates/0003/foreign.png",
+    ] {
+        let mut forged = inverse.clone();
+        forged.insert(path.into(), None);
+        assert!(undo_assets(&saved, &forged).is_err(), "{path}");
+    }
+    fs::write(saved.root().join(graphic), b"changed")?;
+    let changed = Project::open(project.root())?;
+    assert!(undo_assets(&changed, &inverse).is_err());
+    fs::write(saved.root().join(graphic), b"image")?;
+    saved.undo_reviewed()?;
+    let restored = Project::open(project.root())?;
+    assert_eq!(restored.manifest()["name"], project.manifest()["name"]);
+    assert_eq!(restored.files(), project.files());
+    Ok(())
+}
+
+#[test]
+fn desktop_resource_edits_are_limited_to_declared_editable_sources() -> Result<()> {
+    let table = "source/Device/HMI tags/Panel/Controls.hmi.yml";
+    let old = "source/Device/Scripts/Old.hmi.js";
+    let new = "source/Device/Scripts/New.hmi.js";
+    let caller = "source/Device/Other/Caller.hmi.js";
+    let index = "reports/inventory.json";
+    let base = json!({"contents":{"screens":[],"sources":[table,old],"resources":[index,caller]}});
+    let full = json!({"contents":{"screens":[],"sources":[table],"resources":[index,caller,new]}});
+    let allowed = desktop_edits(&base, &full)?;
+    for path in [table, old, new, caller] {
+        assert!(allowed.contains(path), "{path}");
+    }
+    assert!(!allowed.contains(index));
+    for invalid in [
+        "source/Device/HMI tags/Unrelated.hmi.js",
+        "source/Device/Scripts/Motor.xml",
+        "source/Device/Other/Unexpected.hmi.yml",
+        "source/Device/Other/Unlisted.hmi.js",
+        "other/Device/Scripts/Motor.hmi.js",
+        "faceplates/0001/graphics/icon.hmi.js",
+    ] {
+        let mut forged = full.clone();
+        forged["contents"]["resources"][2] = json!(invalid);
+        assert!(desktop_edits(&base, &forged).is_err(), "{invalid}");
+    }
+    Ok(())
+}
+
+#[test]
+fn numbered_packages_cannot_claim_old_or_unrelated_paths() -> Result<()> {
+    let hash = "a".repeat(64);
+    let folder = format!("faceplates/0002/{hash}");
+    let path = format!("{folder}/definition.json");
+    let base = json!({"schemaVersion":"0.4","registry":null,"contents":{
+        "faceplates":[{"path":"faceplates/0001/old/definition.json","containedType":"Old_V_1"}],
+        "screens":[],"sources":[]
+    }});
+    let mut full = base.clone();
+    full["registry"] = json!("Plant");
+    full["contents"]["faceplates"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "type":"Lamp","version":"1.0","containedType":"Lamp_V_1_0","contentHash":hash,
+            "path":path,"files":[format!("{folder}/graphics/lamp.png")]
+        }));
+    assert_eq!(added_paths(&base, &full)?.len(), 2);
+    for invalid in ["0001", "00002", "2", "0000", "registry", "../0002"] {
+        let forged =
+            serde_json::from_str(&full.to_string().replace("/0002/", &format!("/{invalid}/")))?;
+        assert!(added_paths(&base, &forged).is_err(), "{invalid}");
+    }
+    let mut forged = full.clone();
+    forged["contents"]["faceplates"][1]["files"][0] =
+        json!("faceplates/0001/old/graphics/lamp.png");
+    assert!(added_paths(&base, &forged).is_err());
+    let mut forged = full.clone();
+    forged["contents"]["sources"] = json!(["source/Unrelated.hmi.yml"]);
+    assert!(added_paths(&base, &forged).is_err());
+    let mut existing = base.clone();
+    existing["registry"] = json!("Existing");
+    assert!(added_paths(&existing, &full).is_err());
+    let mut renamed = full.clone();
+    renamed["name"] = json!("   ");
+    assert!(added_paths(&base, &renamed).is_err());
+    renamed["name"] = json!("Renamed");
+    assert_eq!(added_paths(&base, &renamed)?.len(), 2);
+    renamed["source"] = json!({"tiaVersion":"V21.1","project":"Other"});
+    assert!(added_paths(&base, &renamed).is_err());
+    let mut draft = full.clone();
+    draft["contents"]["sources"] = json!(["source/Device/Screens/Draft.screen.hmi.yml"]);
+    draft["contents"]["screens"] = json!(["screens/draft.json"]);
+    assert_eq!(added_paths(&base, &draft)?.len(), 2);
+    Ok(())
+}
+
+#[test]
 fn saves_a_pinned_graph_relinks_once_and_undo_restores_exact_files() -> Result<()> {
     let (_temp, project, registry) = setup()?;
     let before = project.files().clone();

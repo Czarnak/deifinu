@@ -15,6 +15,90 @@ fn rename(name: &str, project: &Project) -> Changes {
 }
 
 #[test]
+fn cli_transaction_keeps_the_writer_lock_from_planning_through_publication() -> Result<()> {
+    let (_dir, path) = new_project();
+    let edit = ProjectEdit::open(&path)?;
+    let mut batch = crate::batch::apply(
+        edit.project(),
+        &json!({"operations":[
+            {"op":"createScreen","name":"Panel","width":640,"height":360}
+        ]}),
+    )?;
+    assert!(ProjectEdit::open(&path).is_err());
+    assert!(!path.join(HISTORY).exists());
+    edit.commit(&mut batch)?;
+    let reopened = Project::open(&path)?;
+    assert_eq!(reopened.screen("Panel")?.name, "Panel");
+    Ok(())
+}
+
+#[test]
+fn cli_transaction_rejects_a_manifest_replaced_during_snapshot_capture() -> Result<()> {
+    let (_dir, path) = new_project();
+    let earlier = Project::open(&path)?;
+    let external = rename("External", &earlier)[MANIFEST].clone().unwrap();
+    let snapshot = Project::snapshot_with(&path, false, || {
+        fs::write(path.join(MANIFEST), &external).unwrap();
+    });
+    assert_eq!(error_code(&snapshot.unwrap_err()), "project_changed");
+    assert_eq!(fs::read(path.join(MANIFEST))?, external);
+    Ok(())
+}
+
+#[test]
+fn cli_transaction_rejects_a_preview_from_an_older_project_snapshot() -> Result<()> {
+    let (_dir, path) = new_project();
+    let earlier = Project::open(&path)?;
+    let mut batch = crate::batch::apply(
+        &earlier,
+        &json!({"operations":[
+            {"op":"createScreen","name":"Panel","width":640,"height":360}
+        ]}),
+    )?;
+    let external = rename("External", &earlier)[MANIFEST].clone().unwrap();
+    fs::write(path.join(MANIFEST), &external)?;
+    let current = ProjectEdit::open(&path)?;
+    assert_eq!(
+        error_code(&current.commit(&mut batch).unwrap_err()),
+        "project_changed"
+    );
+    assert_eq!(fs::read(path.join(MANIFEST))?, external);
+    assert!(!path.join(HISTORY).exists());
+    Ok(())
+}
+
+#[test]
+fn inconsistent_batch_order_and_stale_inputs_leave_the_original_project_intact() -> Result<()> {
+    let (_dir, path) = new_project();
+    let input = json!({"operations":[
+        {"op":"createScreen","name":"Panel","width":640,"height":360}
+    ]});
+    for duplicate in [false, true] {
+        let edit = ProjectEdit::open(&path)?;
+        let before = edit.project().base_revision();
+        let mut batch = crate::batch::apply(edit.project(), &input)?;
+        if duplicate {
+            batch.order.push(batch.order[0].clone());
+        } else {
+            batch.order.pop();
+        }
+        assert!(edit.commit(&mut batch).is_err());
+        assert_eq!(Project::open(&path)?.base_revision(), before);
+        assert!(!path.join(HISTORY).exists());
+    }
+    let edit = ProjectEdit::open(&path)?;
+    let mut batch = crate::batch::apply(edit.project(), &input)?;
+    let external = rename("External", edit.project())[MANIFEST]
+        .clone()
+        .unwrap();
+    fs::write(path.join(MANIFEST), &external)?;
+    assert!(edit.commit(&mut batch).is_err());
+    assert_eq!(fs::read(path.join(MANIFEST))?, external);
+    assert!(!path.join(HISTORY).exists());
+    Ok(())
+}
+
+#[test]
 fn save_is_versioned_and_atomic_and_undo_survives_reopen() {
     let (_dir, path) = new_project();
     let project = Project::open(&path).unwrap();

@@ -117,7 +117,7 @@ impl Bundle {
         Self::load_with(|path| read_json(root, path, pending, None))
     }
 
-    fn load_with(read: impl Fn(&str) -> Result<Value>) -> Result<Self> {
+    fn load_with(mut read: impl FnMut(&str) -> Result<Value>) -> Result<Self> {
         let manifest = read(MANIFEST)?;
         let contents = &manifest["contents"];
         ensure!(
@@ -182,7 +182,7 @@ impl Bundle {
             }
         }
         if manifest["schemaVersion"] == "0.6" {
-            validate_links(faceplates, &read)?;
+            validate_links(faceplates, &mut read)?;
         }
         for key in ["inventory", "graphics", "lists"] {
             if let Some(value) = contents.get(key) {
@@ -258,8 +258,37 @@ pub(super) fn read(
     read_with(|path| read_json(root, path, pending, saved))
 }
 
-fn read_with(read: impl Fn(&str) -> Result<Value>) -> Result<(Bundle, State)> {
-    let state: State = serde_json::from_value(read(METADATA)?)?;
+/// Pin the actual bytes that inform the edit. The later file inventory must
+/// never attach a newer file's stamp to an older parsed document.
+pub(super) fn read_snapshot(
+    root: &Path,
+    versions: &mut BTreeMap<String, Version>,
+) -> Result<(Bundle, State)> {
+    read_with(|path| {
+        let bytes = binary(&resolve(root, path)?, MAX_JSON)
+            .with_context(|| format!("Cannot read '{path}'."))?;
+        let version = Version {
+            version: hash(&bytes),
+            size: bytes.len() as u64,
+        };
+        if let Some(previous) = versions.insert(path.to_owned(), version.clone()) {
+            ensure!(previous == version, changed(path));
+        }
+        decode_json(&bytes, path)
+    })
+}
+
+/// Apply the same structural checks to a rollback copy as to a live project.
+/// Positional arrays are not valid substitutes for named JSON records.
+pub(super) fn metadata(value: Value) -> Result<(State, BTreeSet<String>)> {
+    ensure!(
+        value.is_object()
+            && ["baseline", "drafts"].iter().all(|key| value[*key]
+                .as_array()
+                .is_none_or(|rows| rows.iter().all(Value::is_object))),
+        "Invalid project metadata record."
+    );
+    let state: State = serde_json::from_value(value)?;
     ensure!(
         match state.version {
             1 => state.drafts.as_ref().is_none_or(Vec::is_empty),
@@ -280,6 +309,11 @@ fn read_with(read: impl Fn(&str) -> Result<Value>) -> Result<(Bundle, State)> {
             "The editable project lists a baseline path more than once."
         );
     }
+    Ok((state, originals))
+}
+
+fn read_with(mut read: impl FnMut(&str) -> Result<Value>) -> Result<(Bundle, State)> {
+    let (state, originals) = metadata(read(METADATA)?)?;
     let mut bundle = Bundle::load_with(read)?;
     for draft in state.drafts.iter().flatten() {
         let screen = bundle

@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use deifinu::{
     batch::{self, Plan},
     bundle::array,
-    editor::{self, Project},
+    editor::{self, Project, ProjectEdit},
     edits,
 };
 use serde_json::{Value, json};
@@ -114,8 +114,8 @@ impl Report {
     }
 
     fn from_plan(
-        plan: Plan,
-        project: Option<&Project>,
+        mut plan: Plan,
+        transaction: Option<ProjectEdit>,
         dry_run: bool,
         ops: &Value,
     ) -> Result<Self> {
@@ -124,7 +124,8 @@ impl Report {
             ..Self::default()
         };
         if plan.success() {
-            if let Some(project) = project {
+            if let Some(transaction) = transaction {
+                let project = transaction.project();
                 report.changed = plan.paths().into_iter().map(str::to_owned).collect();
                 report.data = json!({"dryRun":dry_run});
                 if matches!(
@@ -140,7 +141,7 @@ impl Report {
                     );
                 }
                 if !dry_run && !plan.changes.is_empty() {
-                    if let Err(error) = project.save(plan.changes) {
+                    if let Err(error) = transaction.commit(&mut plan) {
                         return Ok(Self::error(
                             "edit apply",
                             &error,
@@ -297,7 +298,7 @@ impl EditorCommand {
                 ops,
                 dry_run,
             }) => {
-                let project = Project::open(&project)?;
+                let transaction = ProjectEdit::open(&project)?;
                 let ops = batch_json(&ops)?;
                 if !valid_batch(&ops) {
                     return Ok(Report::failure(
@@ -305,7 +306,7 @@ impl EditorCommand {
                         "Supply an operations array and optionally a 64-digit hexadecimal expectHash.",
                     ));
                 }
-                let plan = match batch::apply_cli(&project, &ops) {
+                let plan = match batch::apply_cli(transaction.project(), &ops) {
                     Ok(plan) => plan,
                     Err(failure) => {
                         return Ok(Report::error(
@@ -315,7 +316,7 @@ impl EditorCommand {
                         ));
                     }
                 };
-                return Report::from_plan(plan, Some(&project), dry_run, &ops);
+                return Report::from_plan(plan, Some(transaction), dry_run, &ops);
             }
             Self::Edit(EditCommand::ScreenFile {
                 source,

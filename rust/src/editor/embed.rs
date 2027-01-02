@@ -6,11 +6,15 @@ use crate::bundle::{Document, array, validate_faceplate};
 use crate::registry::Registry;
 use crate::vci::{Registry as _, Resolution};
 
+mod desktop;
+pub(super) use desktop::{desktop_edits, numbered};
+
 const PREFIX: &str = "faceplates/registry/";
 
 pub(super) fn reserved(path: &str) -> bool {
     path.get(..PREFIX.len())
         .is_some_and(|s| s.eq_ignore_ascii_case(PREFIX))
+        || numbered(path)
 }
 
 #[derive(Debug)]
@@ -353,6 +357,12 @@ pub(super) fn added_paths(base: &Value, next: &Value) -> Result<BTreeSet<String>
         .context("Embedding must append to the existing faceplate graph.")?;
     let mut expected = base.clone();
     append(&mut expected, added)?;
+    let desktop = if numbered(field(&added[0], "path")?) {
+        desktop::manifest_changes(base, next, &mut expected)?;
+        Some(desktop::first_number(previous, &added[0])?)
+    } else {
+        None
+    };
     // A project may have been saved by an earlier release of this app.
     if base.get("producer").is_none()
         && expected["producer"].is_object()
@@ -371,10 +381,17 @@ pub(super) fn added_paths(base: &Value, next: &Value) -> Result<BTreeSet<String>
         .map(str::to_lowercase)
         .collect::<BTreeSet<_>>();
     let mut assets = BTreeSet::new();
-    for entry in added {
+    for (offset, entry) in added.iter().enumerate() {
         let hash = field(entry, "contentHash")?;
         let token = field(entry, "containedType")?;
-        let folder = format!("{PREFIX}{hash}/");
+        let folder = if let Some(first) = desktop {
+            let number = first
+                .checked_add(offset as u64)
+                .context("Invalid desktop faceplate number.")?;
+            format!("faceplates/{number:04}/{hash}/")
+        } else {
+            format!("{PREFIX}{hash}/")
+        };
         let definition = format!("{folder}definition.json");
         ensure!(
             paths::is_hash(hash)
@@ -478,6 +495,15 @@ pub(super) fn undo_assets(project: &Project, changes: &Changes) -> Result<BTreeS
     let base: Value =
         serde_json::from_slice(restored.strip_prefix(b"\xef\xbb\xbf").unwrap_or(restored))?;
     let current = project.manifest();
+    // A forged step can omit every package file while rolling back the
+    // manifest. Only ordinary edits may omit all package paths.
+    if entries(&base)? == entries(current)? {
+        ensure!(
+            !changes.keys().any(|path| reserved(path)),
+            "The faceplate undo does not remove a package."
+        );
+        return Ok(BTreeSet::new());
+    }
     let assets = added_paths(&base, current)?;
     let added = &entries(current)?[entries(&base)?.len()..];
     verify_packages(&base, current, |path| project.read(path))?;
@@ -485,6 +511,18 @@ pub(super) fn undo_assets(project: &Project, changes: &Changes) -> Result<BTreeS
         assets.iter().all(|asset| changes.get(asset) == Some(&None)),
         "Incomplete faceplate undo."
     );
+    if numbered(field(&added[0], "path")?) {
+        let ordinary = desktop_edits(&base, current)?;
+        ensure!(
+            changes
+                .keys()
+                .all(|path| path == MANIFEST || assets.contains(path) || ordinary.contains(path)),
+            "Unrelated file in the desktop faceplate undo."
+        );
+        // The normal transaction validation also checks the restored views,
+        // original screen identities, retained resources and draft metadata.
+        return Ok(assets);
+    }
     for (path, before) in changes {
         if assets.contains(path) || path == MANIFEST {
             continue;

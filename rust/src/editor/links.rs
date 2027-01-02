@@ -3,7 +3,10 @@ use crate::bundle::{array, validate_faceplate};
 
 /// Schema 0.6 links bind each nested container to one exact bundle-local
 /// definition. Keep the same depth and identity rules as the web renderer.
-pub fn validate_links(references: &[Value], read: impl Fn(&str) -> Result<Value>) -> Result<()> {
+pub fn validate_links(
+    references: &[Value],
+    mut read: impl FnMut(&str) -> Result<Value>,
+) -> Result<()> {
     let mut definitions = BTreeMap::new();
     for entry in references {
         let path = entry["path"].as_str().context("Missing faceplate path.")?;

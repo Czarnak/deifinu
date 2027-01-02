@@ -73,6 +73,15 @@ fn changed(path: &str) -> Problem {
     )
 }
 
+fn changed_externally(path: &str) -> Problem {
+    Problem(
+        "file_error",
+        format!(
+            "The project file changed while preparing the save: {path}. Read it again before editing."
+        ),
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Version {
     pub version: String,
@@ -108,7 +117,55 @@ pub struct Project {
     pending: Changes,
 }
 
+/// Keep the same writer lock while a CLI batch selects files, checks its
+/// dependencies and publishes the resulting history entry. Dry runs simply
+/// drop the transaction after planning.
+pub struct ProjectEdit {
+    project: Project,
+    _lock: std::fs::File,
+}
+
+/// A batch can only be committed against the snapshot used to plan it.
+pub(crate) struct PlanOrigin(std::sync::Weak<Snapshot>);
+
+impl ProjectEdit {
+    pub fn open(path: &Path) -> Result<Self> {
+        let root = absolute(path)?;
+        let lock = journal::lock(&root)?;
+        Ok(Self {
+            project: Project::capture(&root)?,
+            _lock: lock,
+        })
+    }
+
+    pub fn project(&self) -> &Project {
+        &self.project
+    }
+
+    pub fn commit(self, plan: &mut crate::batch::Plan) -> Result<()> {
+        ensure!(plan.success(), "A failed edit cannot be committed.");
+        ensure!(
+            plan.origin
+                .as_ref()
+                .is_some_and(|origin| origin.0.ptr_eq(&Arc::downgrade(&self.project.view))),
+            changed("The project")
+        );
+        let changes = std::mem::take(&mut plan.changes);
+        self.project.commit_transaction(
+            changes,
+            None,
+            &BTreeSet::new(),
+            Some((&plan.order, &plan.guards)),
+        )?;
+        Ok(())
+    }
+}
+
 impl Project {
+    pub(crate) fn plan_origin(&self) -> PlanOrigin {
+        PlanOrigin(Arc::downgrade(&self.view))
+    }
+
     pub(crate) fn resolve(&self, path: &str) -> Result<PathBuf> {
         resolve(self.root(), path)
     }
@@ -148,9 +205,14 @@ impl Project {
     }
 
     fn snapshot(root: &Path, allow_removed: bool) -> Result<Self> {
+        Self::snapshot_with(root, allow_removed, || {})
+    }
+
+    fn snapshot_with(root: &Path, allow_removed: bool, after_read: impl FnOnce()) -> Result<Self> {
         let pending = Changes::new();
-        let (bundle, state) = bundle::read(root, &pending, None)?;
         let mut files = BTreeMap::new();
+        let (bundle, state) = bundle::read_snapshot(root, &mut files)?;
+        after_read();
         for path in bundle
             .entries(root)?
             .into_iter()
@@ -164,9 +226,15 @@ impl Project {
         {
             match paths::version(&resolve(root, &path)?)? {
                 Some(version) => {
+                    ensure!(
+                        files.get(&path).is_none_or(|read| *read == version),
+                        changed(&path)
+                    );
                     files.insert(path, version);
                 }
-                None if allow_removed && bundle.sources.contains(&path) => {}
+                None if allow_removed
+                    && bundle.sources.contains(&path)
+                    && !files.contains_key(&path) => {}
                 None => bail!("Missing project file '{path}'."),
             }
         }
@@ -269,6 +337,15 @@ impl Project {
     // Only the reviewed registry plan and its validated inverse can
     // authorize changes to immutable faceplate packages.
     fn stage_with_assets(&self, changes: Changes, assets: &BTreeSet<String>) -> Result<Self> {
+        self.stage_inputs(changes, assets, false)
+    }
+
+    fn stage_inputs(
+        &self,
+        changes: Changes,
+        assets: &BTreeSet<String>,
+        preserve_ordered_writes: bool,
+    ) -> Result<Self> {
         let mut pending = self.pending.clone();
         let base = &self.saved;
         for (path, bytes) in changes {
@@ -359,7 +436,9 @@ impl Project {
                 .all(|p| paths.insert(crate::ordinal_path_key(p))),
             "Project file paths differ only in case."
         );
-        pending.retain(|path, _| files.get(path) != base.files.get(path));
+        if !preserve_ordered_writes {
+            pending.retain(|path, _| files.get(path) != base.files.get(path));
+        }
         let view = if pending.is_empty() {
             Arc::clone(base)
         } else {
@@ -395,7 +474,9 @@ impl Project {
     // Undo is validated exactly like a normal save. The history is never
     // trusted to authorize a write to an unrelated project file.
     fn commit(&self, changes: Changes, undo: Option<history::Update>) -> Result<Self> {
-        let assets = if undo.is_some() && changes.keys().any(|path| embed::reserved(path)) {
+        let assets = if undo.is_some()
+            && (changes.contains_key(MANIFEST) || changes.keys().any(|path| embed::reserved(path)))
+        {
             embed::undo_assets(self, &changes)?
         } else {
             BTreeSet::new()
@@ -409,14 +490,30 @@ impl Project {
         undo: Option<history::Update>,
         assets: &BTreeSet<String>,
     ) -> Result<Self> {
+        self.commit_transaction(changes, undo, assets, None)
+    }
+
+    fn commit_transaction(
+        &self,
+        changes: Changes,
+        undo: Option<history::Update>,
+        assets: &BTreeSet<String>,
+        plan: Option<(&[String], &[String])>,
+    ) -> Result<Self> {
         let root = &self.root;
         let original = self.verify_saved()?;
-        let mut staged = self.stage_with_assets(changes, assets)?;
+        let order = plan
+            .map(|(paths, _)| paths)
+            .or_else(|| undo.as_ref().map(|u| u.order.as_slice()));
+        let mut staged = self.stage_inputs(changes, assets, order.is_some())?;
         if !assets.is_empty() {
             crate::bundle::Document::from_project(&staged)?;
         }
-        let mut changes = Vec::new();
-        for (path, after) in std::mem::take(&mut staged.pending) {
+        // A projected view may be byte-identical after a script edit. It is
+        // still a protected part of the same desktop-compatible undo entry.
+        let mut pending = std::mem::take(&mut staged.pending);
+        let mut changes = Vec::with_capacity(pending.len() + 1);
+        let mut add = |path: String, after: Option<Vec<u8>>| -> Result<()> {
             let before = original
                 .files()
                 .get(&path)
@@ -427,11 +524,25 @@ impl Project {
                 before,
                 after,
             });
+            Ok(())
+        };
+        if let Some(paths) = order {
+            for path in paths {
+                let (key, after) = pending
+                    .remove_entry(path)
+                    .context("The batch write order contains a duplicate or unknown path.")?;
+                add(key, after)?;
+            }
+            ensure!(pending.is_empty(), "The batch write order is incomplete.");
+        } else {
+            for (path, after) in pending {
+                add(path, after)?;
+            }
         }
         if !changes.is_empty() || undo.is_some() {
             let history = match undo {
                 Some(update) => update,
-                None => history::record(&original, &changes)?,
+                None => history::record(&original, &changes, plan.map(|(_, guards)| guards))?,
             };
             changes.push(history.change);
             journal::commit(root, &changes, &history.guards, staged.files())?;

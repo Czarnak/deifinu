@@ -66,11 +66,12 @@ fn encode(old: Option<&Vec<u8>>, value: &str) -> Vec<u8> {
 
 #[derive(Default)]
 pub struct Plan {
+    pub(crate) origin: Option<crate::editor::PlanOrigin>,
     pub changes: Changes,
     /// Publication and undo use the editor's order, independent of the path index.
-    pub order: Vec<String>,
+    pub(crate) order: Vec<String>,
     /// Unchanged inputs pinned by the project snapshot, including absent files.
-    pub guards: Vec<String>,
+    pub(crate) guards: Vec<String>,
     /// Fingerprint of the same input snapshot used to compute a screen edit.
     pub original_hash: Option<String>,
     pub hash: Option<String>,
@@ -134,10 +135,7 @@ impl Plan {
             None
         };
         if before != data {
-            if self.changes.insert(path.to_owned(), data).is_none() {
-                self.order.push(path.to_owned());
-                self.guards.retain(|p| p != path);
-            }
+            self.write(path, data);
         } else {
             if self.changes.remove(path).is_some() {
                 self.order.retain(|p| p != path);
@@ -145,6 +143,13 @@ impl Plan {
             self.guard(project, path)?;
         }
         Ok(())
+    }
+
+    fn write(&mut self, path: &str, data: Option<Vec<u8>>) {
+        if self.changes.insert(path.to_owned(), data).is_none() {
+            self.order.push(path.to_owned());
+            self.guards.retain(|p| p != path);
+        }
     }
 }
 
@@ -565,6 +570,7 @@ pub(crate) fn project_view(
 pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
     let mut plan = Plan::default();
     plan_batch(project, batch, false, &mut plan)?;
+    plan.origin = Some(project.plan_origin());
     Ok(plan)
 }
 
@@ -578,7 +584,10 @@ pub struct PlanFailure {
 pub fn apply_cli(project: &Project, batch: &Value) -> Result<Plan, PlanFailure> {
     let mut plan = Plan::default();
     match plan_batch(project, batch, true, &mut plan) {
-        Ok(()) => Ok(plan),
+        Ok(()) => {
+            plan.origin = Some(project.plan_origin());
+            Ok(plan)
+        }
         // Once the package has been read, keep its original fingerprint even
         // when a later stage fails. Never reread files to reconstruct it.
         Err(error) => Err(PlanFailure {
@@ -678,8 +687,16 @@ fn plan_batch(project: &Project, batch: &Value, cli: bool, plan: &mut Plan) -> R
             plan.stage(project, path, Some(data.clone()))?;
         }
         if !plan.changes.is_empty() {
-            plan.stage(
-                project,
+            if manifest != *project.manifest() {
+                plan.stage(
+                    project,
+                    "bundle.json",
+                    Some(crate::wire::protocol_bytes(&manifest)?),
+                )?;
+            } else {
+                plan.guard(project, "bundle.json")?;
+            }
+            plan.write(
                 &screen.view_path,
                 Some(project_view(
                     project,
@@ -687,7 +704,7 @@ fn plan_batch(project: &Project, batch: &Value, cli: bool, plan: &mut Plan) -> R
                     source,
                     &files,
                 )?),
-            )?;
+            );
         }
     }
     if !content.is_empty() {
@@ -708,18 +725,21 @@ fn plan_batch(project: &Project, batch: &Value, cli: bool, plan: &mut Plan) -> R
             return Ok(());
         }
     }
-    if manifest != *project.manifest() {
-        // The managed editor writes resources with its Web serializer and
-        // ordinary screen changes with the relaxed worker serializer.
-        let bytes =
-            if manifest["contents"]["resources"] != project.manifest()["contents"]["resources"] {
-                crate::wire::bytes(&manifest)?
-            } else {
-                crate::wire::protocol_bytes(&manifest)?
-            };
-        plan.stage(project, "bundle.json", Some(bytes))?;
-    } else {
-        plan.guard(project, "bundle.json")?;
+    if manifest["contents"]["resources"] != project.manifest()["contents"]["resources"] {
+        // A mixed batch updates the screen manifest in place or inserts a
+        // resource manifest before the additional script/tag changes.
+        let append = !plan.changes.contains_key("bundle.json");
+        plan.stage(project, "bundle.json", Some(crate::wire::bytes(&manifest)?))?;
+        if let Some(screen) = target
+            && append
+        {
+            let before_content = plan
+                .order
+                .iter()
+                .position(|path| *path == screen.view_path)
+                .map_or(0, |i| i + 1);
+            plan.order[before_content..].rotate_right(1);
+        }
     }
     if let Some(screen) = target {
         let references = if cli {
