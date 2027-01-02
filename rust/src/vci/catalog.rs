@@ -1,5 +1,5 @@
 use super::{Workspace, ordinal, screen_root};
-use crate::projection;
+use crate::{ordinal_path_key, projection};
 use anyhow::{Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ pub(super) fn resolve(ws: &Workspace) -> BTreeMap<String, Screen> {
     for (path, package) in &ws.packages {
         if let Some((name, _)) = screen_root(&ws.sources[path].document) {
             by_scope
-                .entry((&package.scope, name.to_lowercase()))
+                .entry((&package.scope, ordinal_path_key(name)))
                 .or_insert_with(Vec::new)
                 .push((name, path));
             screens.insert(
@@ -74,7 +74,7 @@ pub(super) fn resolve(ws: &Workspace) -> BTreeMap<String, Screen> {
                 ));
                 continue;
             };
-            let Some(candidates) = by_scope.get(&(&package.scope, name.to_lowercase())) else {
+            let Some(candidates) = by_scope.get(&(&package.scope, ordinal_path_key(&name))) else {
                 diagnostics.insert(format!(
                     "{reason} target “{name}” was not found in the source device or folder."
                 ));
@@ -149,7 +149,7 @@ impl Workspace {
             "Choose a screen name or a workspace-relative screen path."
         );
         let requested = value.replace('\\', "/");
-        if let Some(path) = self.paths.get(&requested.to_lowercase())
+        if let Some(path) = self.indexed_path(&requested)
             && self.packages.contains_key(path)
         {
             return self.screens.get(path).ok_or_else(|| {
@@ -158,11 +158,11 @@ impl Workspace {
                 )
             });
         }
-        let key = value.to_lowercase();
+        let key = ordinal_path_key(value);
         let mut matches = self
             .screens
             .values()
-            .filter(|screen| screen.name.to_lowercase() == key);
+            .filter(|screen| ordinal_path_key(&screen.name) == key);
         let Some(screen) = matches.next() else {
             bail!(
                 "A selected screen was not found in the workspace catalog. See the workspace diagnostics for invalid sources."

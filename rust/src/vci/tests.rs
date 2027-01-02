@@ -59,6 +59,122 @@ fn reports_invalid_inputs_without_quoting_the_source() {
 }
 
 #[test]
+fn ordinal_source_keys_keep_kelvin_and_ascii_screen_packages_distinct() -> Result<()> {
+    // Use the in-memory reader so host filesystem normalization cannot hide
+    // a path. .NET OrdinalIgnoreCase equates K and k, but not the Kelvin sign.
+    let ascii = "Panel/Screens/K.screen.hmi.yml";
+    let duplicate = "Panel/Screens/k.screen.hmi.yml";
+    let kelvin = "Panel/Screens/K.screen.hmi.yml";
+    let text = "PANEL/screens/k.screen.TextLibrary.HMI.YML";
+    let event = "Panel/Screens/K.SCREEN.VirtualEventModule.HMI.JS";
+    let files = BTreeMap::from([
+        (
+            ascii,
+            "#Version: 2.0\nScreens: { K: { ObjectType: HmiScreen } }",
+        ),
+        (duplicate, "not read"),
+        (
+            kelvin,
+            "#Version: 2.0\nScreens: { K: { ObjectType: HmiScreen } }",
+        ),
+        (text, "#Version: 2.0\nTextLibraries: {}"),
+        (event, "export function read() {}"),
+    ]);
+    let ws = Workspace::project_inventory(files.keys().copied(), |path| {
+        Ok(files[path].as_bytes().to_vec())
+    })?;
+    assert_eq!(ws.inventory.screens, 2);
+    assert_eq!(ws.diagnostics.len(), 1);
+    assert_eq!(ws.diagnostics[0].code, "duplicate-path");
+    assert_eq!(ws.diagnostics[0].path, duplicate);
+    assert_eq!(
+        ws.packages[ascii].companions,
+        [Some(text.into()), None, None, None]
+    );
+    assert_eq!(
+        ws.packages[kelvin].companions,
+        [None, None, Some(event.into()), None]
+    );
+    assert_eq!(ws.plan(&["k".into()], &[])?["screens"][0]["path"], ascii);
+    assert_eq!(
+        ws.plan(&["PANEL\\SCREENS\\K.SCREEN.HMI.YML".into()], &[])?["screens"][0]["path"],
+        kelvin
+    );
+    Ok(())
+}
+
+#[test]
+fn ordinal_source_keys_round_trip_through_an_archive() -> Result<()> {
+    let temp = tempdir()?;
+    let export = temp.path().join("export");
+    for name in ["K", "K"] {
+        write(
+            &export,
+            &format!("Panel/Screens/{name}.screen.hmi.yml"),
+            &format!(
+                "#Version: 2.0\nScreens: {{ {name}: {{ ObjectType: HmiScreen, Width: 320, Height: 240 }} }}"
+            ),
+        );
+    }
+    let archive = temp.path().join("export.deifinu");
+    let bundle = Workspace::read(&export)?.build(&[], &[])?;
+    bundle.publish(&archive, true)?;
+    let document = crate::bundle::Document::open(&archive)?;
+    for name in ["K", "K"] {
+        assert!(
+            document
+                .files
+                .contains_key(&format!("source/Panel/Screens/{name}.screen.hmi.yml"))
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn ordinal_device_scope_pairs_only_the_selected_devices_resources() -> Result<()> {
+    let mut files = BTreeMap::new();
+    for device in ["K", "K"] {
+        for (path, text) in [
+            (
+                "Screens/Main.screen.hmi.yml",
+                "#Version: 2.0\nScreens: { Main: { ObjectType: HmiScreen } }",
+            ),
+            ("Scripts/Code.hmi.yml", "#Version: 2.0\nScriptModules: {}"),
+            ("Scripts/Code.HMI.JS", "export function read() {}"),
+            (
+                "Types/Pump.hmi.yml",
+                "#Version: 2.0\nStructureTagTypes: { Pump: {} }",
+            ),
+            (
+                "Types/Panel.libint",
+                "DocumentHash: [{FileName: Pump.hmi.yml}]",
+            ),
+            ("Types/Panel.LIBINFO", "{}"),
+        ] {
+            files.insert(format!("{device}/{path}"), text);
+        }
+    }
+    let ws = Workspace::project_inventory(files.keys().map(String::as_str), |path| {
+        Ok(files[path].as_bytes().to_vec())
+    })?;
+    assert_eq!(ws.inventory.devices, 2);
+    assert!(ws.diagnostics.is_empty());
+    let selected = ws.select(&["K/Screens/Main.screen.hmi.yml".into()], &[])?;
+    let resources = resources::Resources::collect(&ws, &selected);
+    assert_eq!(
+        resources.paths,
+        HashSet::from([
+            "K/Scripts/Code.hmi.yml",
+            "K/Scripts/Code.HMI.JS",
+            "K/Types/Pump.hmi.yml",
+            "K/Types/Panel.libint",
+            "K/Types/Panel.LIBINFO",
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn pairs_each_companion_only_with_its_own_screen() {
     let temp = tempdir().unwrap();
     let dir = temp.path();

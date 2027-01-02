@@ -7,6 +7,22 @@ use super::{
 use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
 
+/// Keep an output directory from being redirected into a project or a
+/// VCI workspace after its checks, including during plan serialization.
+pub(super) fn with_output_parent<T>(
+    path: &Path,
+    write: impl FnOnce(&Path) -> Result<T>,
+) -> Result<T> {
+    let path = std::path::absolute(path)?;
+    #[cfg(windows)]
+    let _pins = super::startup::workspaces::paths::pin_directory(
+        path.parent()
+            .ok_or_else(|| anyhow::anyhow!("Expected a file name."))?,
+        false,
+    )?;
+    write(&path)
+}
+
 pub(super) fn check_output(path: &Path, data: &Path) -> Result<()> {
     let reserved = data.join("workspaces");
     let path = std::path::absolute(path)?;
@@ -96,6 +112,25 @@ fn resolve(path: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn plan_output_keeps_the_checked_parent_until_publication() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let parent = temp.path().join("plans");
+        let moved = temp.path().join("moved");
+        std::fs::create_dir(&parent)?;
+        let plan = parent.join("review.json");
+        std::fs::write(&plan, b"existing")?;
+        with_output_parent(&plan, |file| {
+            assert!(std::fs::rename(&parent, &moved).is_err());
+            assert!(deifinu::bundle::write_new(file, b"other").is_err());
+            Ok(())
+        })?;
+        assert_eq!(std::fs::read(&plan)?, b"existing");
+        std::fs::rename(&parent, &moved)?;
+        Ok(())
+    }
     #[test]
     fn existing_workspace_root_stays_an_ancestor_after_resolution() -> Result<()> {
         let data = tempfile::tempdir()?;

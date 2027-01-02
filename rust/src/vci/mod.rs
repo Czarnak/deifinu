@@ -9,7 +9,7 @@ mod resources;
 #[cfg(test)]
 mod tests;
 
-use crate::projection;
+use crate::{ordinal_path_key, projection};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -154,7 +154,7 @@ impl Workspace {
         };
         let names = files
             .keys()
-            .filter(|p| is_source(&p.to_lowercase()))
+            .filter(|p| is_source(&p.to_ascii_lowercase()))
             .cloned()
             .collect();
         ws.index(names, |path, _| {
@@ -237,7 +237,7 @@ impl Workspace {
 
     fn project_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Result<Vec<String>> {
         let mut files = Vec::new();
-        for path in paths.filter(|path| is_source(&path.to_lowercase())) {
+        for path in paths.filter(|path| is_source(&path.to_ascii_lowercase())) {
             validate_path(path)?;
             files.push(path.to_owned());
             ensure!(
@@ -300,8 +300,8 @@ impl Workspace {
         let mut remaining = 64 * MIB;
         let mut events = 2_000_000;
         for path in files {
-            let key = path.to_lowercase();
-            if self.paths.contains_key(&key) {
+            let path_key = ordinal_path_key(&path);
+            if self.paths.contains_key(&path_key) {
                 self.diagnostics.push(Diagnostic::new(
                     "duplicate-path",
                     &path,
@@ -315,6 +315,7 @@ impl Workspace {
                 "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
             );
             remaining -= bytes.len();
+            let key = path.to_ascii_lowercase();
             if key == LANGUAGE {
                 self.language = workspace_language(&bytes);
                 if self.language.is_none() {
@@ -333,7 +334,7 @@ impl Workspace {
                 &mut self.diagnostics,
                 parse,
             )?;
-            self.paths.insert(key, path.clone());
+            self.paths.insert(path_key, path.clone());
             self.sources.insert(path, Source { bytes, document });
         }
         Ok(())
@@ -353,15 +354,21 @@ impl Workspace {
                 "liveTarget": null})
     }
 
+    fn indexed_path(&self, path: &str) -> Option<&String> {
+        self.paths.get(&ordinal_path_key(path))
+    }
+
     fn index_packages(&mut self) {
         let mut inventory = Inventory::default();
         let mut sources: Vec<_> = self.sources.iter().collect();
         sources.sort_unstable_by(|(a, _), (b, _)| ordinal(a, b));
         for (path, source) in sources {
-            let key = path.to_lowercase();
+            // Fold only ASCII for suffix tests. Full Unicode lowercasing can
+            // change an otherwise distinct stem before the ordinal lookup.
+            let key = path.to_ascii_lowercase();
             let section = if let Some(stem) = key.strip_suffix(SCREEN) {
                 let companions = COMPANIONS
-                    .map(|(_, suffix, _)| self.paths.get(&format!("{stem}{suffix}")).cloned());
+                    .map(|(_, suffix, _)| self.indexed_path(&format!("{stem}{suffix}")).cloned());
                 inventory.text_libraries += usize::from(companions[0].is_some());
                 inventory.font_libraries += usize::from(companions[1].is_some());
                 inventory.event_modules += usize::from(companions[2].is_some());
@@ -384,9 +391,9 @@ impl Workspace {
                 let device = device_path(path, "Screens");
                 let scope = match &device {
                     Some(name) if key.split('/').filter(|part| *part == "screens").count() == 1 => {
-                        format!("device:{}", name.to_lowercase())
+                        format!("device:{}", ordinal_path_key(name))
                     }
-                    _ => format!("folder:{}", parent(&key)),
+                    _ => format!("folder:{}", ordinal_path_key(parent(path))),
                 };
                 self.packages.insert(
                     path.clone(),
@@ -401,7 +408,7 @@ impl Workspace {
                 .iter()
                 .find_map(|(_, suffix, _)| key.strip_suffix(suffix))
             {
-                if !self.paths.contains_key(&format!("{stem}{SCREEN}")) {
+                if self.indexed_path(&format!("{stem}{SCREEN}")).is_none() {
                     self.diagnostics.push(Diagnostic::new(
                         "orphan-companion",
                         path,
@@ -416,7 +423,7 @@ impl Workspace {
             } else if source.document["ScriptModules"].is_object() {
                 let companion = key
                     .strip_suffix(".hmi.yml")
-                    .and_then(|stem| self.paths.get(&format!("{stem}.hmi.js")))
+                    .and_then(|stem| self.indexed_path(&format!("{stem}.hmi.js")))
                     .cloned();
                 if companion.is_none() {
                     self.diagnostics.push(Diagnostic::new(
@@ -429,7 +436,7 @@ impl Workspace {
                 "Scripts"
             } else {
                 if let Some(stem) = key.strip_suffix(".hmi.js")
-                    && !self.paths.contains_key(&format!("{stem}.hmi.yml"))
+                    && self.indexed_path(&format!("{stem}.hmi.yml")).is_none()
                 {
                     self.diagnostics.push(Diagnostic::new(
                         "orphan-companion",
@@ -439,11 +446,15 @@ impl Workspace {
                 }
                 continue;
             };
-            if let Some(device) = device_path(&key, section) {
-                self.devices.insert(device);
+            if let Some(device) = device_path(path, section) {
+                self.devices.insert(ordinal_path_key(&device));
             }
         }
-        if !self.paths.keys().any(|key| simatic_sd(key)) {
+        if !self
+            .sources
+            .keys()
+            .any(|path| simatic_sd(&path.to_ascii_lowercase()))
+        {
             self.diagnostics.push(Diagnostic::new(
                 "no-simatic-sd-files",
                 ".",
@@ -492,7 +503,7 @@ pub(crate) fn source_paths(root: &Path) -> Result<Vec<String>> {
                     .to_str()
                     .context("Expected UTF-8 filenames.")?
                     .replace(std::path::MAIN_SEPARATOR, "/");
-                let key = path.to_lowercase();
+                let key = path.to_ascii_lowercase();
                 if is_source(&key) {
                     validate_path(&path)?;
                     files.push(path);

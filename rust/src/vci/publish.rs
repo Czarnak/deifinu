@@ -170,7 +170,7 @@ impl Bundle {
         for path in self.files.keys() {
             validate_path(path)?;
             ensure!(
-                names.insert(path.to_lowercase()),
+                names.insert(crate::ordinal_path_key(path)),
                 "Multiple files share the same archive path: {path}"
             );
         }

@@ -63,7 +63,10 @@ fn read_files(root: &Path) -> Result<Files> {
     let mut add = |name: String, reader: &mut dyn Read, length: u64| -> Result<()> {
         crate::vci::validate_path(&name)?;
         ensure!(files.len() < MAX_ENTRIES, "Too many bundle entries");
-        ensure!(names.insert(name.to_lowercase()), "Duplicate path {name}");
+        ensure!(
+            names.insert(crate::ordinal_path_key(&name)),
+            "Duplicate path {name}"
+        );
         let limit = remaining.min(MAX_FILE);
         ensure!(length <= limit as u64, "Size limit exceeded at {name}");
         let mut data = Vec::new();

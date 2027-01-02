@@ -6,6 +6,7 @@ mod embed;
 mod export;
 mod handoff;
 mod history;
+pub mod import;
 mod inventory;
 mod journal;
 mod links;

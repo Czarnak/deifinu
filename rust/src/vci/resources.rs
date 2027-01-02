@@ -1,4 +1,5 @@
 use super::{Diagnostic, Workspace, catalog::Selected, ordinal, parent, visit};
+use crate::ordinal_path_key;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -115,7 +116,7 @@ impl<'a> Resources<'a> {
             if let Some(definitions) = source.document["StructureTagTypes"].as_object() {
                 types.push((path.as_str(), definitions.len()));
             }
-            if path.to_lowercase().ends_with(".libint")
+            if path.to_ascii_lowercase().ends_with(".libint")
                 && let Some(entries) = source.document["DocumentHash"].as_array()
             {
                 for item in entries {
@@ -127,7 +128,10 @@ impl<'a> Resources<'a> {
                         } else {
                             format!("{}/{name}", parent(path))
                         };
-                        by_file.entry(key.to_lowercase()).or_default().insert(path);
+                        by_file
+                            .entry(ordinal_path_key(&key))
+                            .or_default()
+                            .insert(path);
                     }
                 }
             }
@@ -140,7 +144,7 @@ impl<'a> Resources<'a> {
         for (path, definitions) in types {
             count += definitions;
             let Some(paths) = by_file
-                .get(&path.to_lowercase())
+                .get(&ordinal_path_key(path))
                 .filter(|paths| paths.len() == 1)
             else {
                 partial = true;
@@ -152,7 +156,7 @@ impl<'a> Resources<'a> {
                 "{}.libinfo",
                 &integrity[..integrity.len() - ".libint".len()]
             );
-            if let Some(path) = ws.paths.get(&meta.to_lowercase()) {
+            if let Some(path) = ws.indexed_path(&meta) {
                 files.push(path);
             } else {
                 partial = true;
@@ -253,7 +257,7 @@ impl<'a> Resources<'a> {
 }
 
 fn device_for<'a>(ws: &'a Workspace, path: &str) -> Option<&'a str> {
-    let path = path.to_lowercase();
+    let path = ordinal_path_key(path);
     let mut folder = parent(&path);
     while !folder.is_empty() {
         if let Some(device) = ws.devices.get(folder) {

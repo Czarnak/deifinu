@@ -138,6 +138,37 @@ fn integration(
         Integration::Probe { allow: false, .. } => {
             "Error: probe-defaults creates and deletes a screen, which leaves the project modified. Run it only in a disposable project, and pass --allow-project-changes."
         }
+        Integration::Plan {
+            project,
+            export,
+            device,
+            output,
+            screens,
+        } => {
+            let report = outputs::with_output_parent(&output, |output| {
+                deifinu::editor::import::write_plan(&project, &export, &device, &screens, output)
+            })
+            .unwrap_or_else(|error| {
+                let code = match deifinu::editor::error_code(&error) {
+                    "file_error" | "invalid_json" | "invalid_encoding" => "tia_plan_failed",
+                    code => code,
+                };
+                json!({"contract":"1.0","command":"tia plan","ok":false,
+                    "changed":[],"hash":null,"diagnostics":[{"severity":"error","code":code,
+                    "message":error.to_string(),"sourcePath":null}],"data":null})
+            });
+            if write!(std::io::stdout().lock(), "{report}{}", usage::EOL).is_err() {
+                if let Some(path) = report["changed"][0].as_str() {
+                    let _ = write!(
+                        std::io::stderr().lock(),
+                        "Could not write the JSON result. The review plan was written to '{path}'.{}",
+                        usage::EOL
+                    );
+                }
+                return Ok(1);
+            }
+            return Ok(u8::from(report["ok"] != true));
+        }
         Integration::Render {
             project,
             screen,

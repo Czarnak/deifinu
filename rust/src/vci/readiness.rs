@@ -31,6 +31,30 @@ impl Workspace {
             .map(|(path, s)| (path.as_str(), s.bytes.as_slice(), &s.document))
     }
 
+    pub(crate) fn import_file(&self, path: &str) -> Option<(&[u8], &Value)> {
+        self.sources
+            .get(path)
+            .map(|s| (s.bytes.as_slice(), &s.document))
+    }
+
+    pub(crate) fn import_packages(
+        &self,
+    ) -> impl Iterator<Item = (&str, Option<&str>, &[Option<String>; 4])> {
+        self.packages.iter().map(|(path, package)| {
+            (
+                path.as_str(),
+                package.device.as_deref(),
+                &package.companions,
+            )
+        })
+    }
+
+    pub(crate) fn import_scripts(&self) -> impl Iterator<Item = (&str, Option<&str>)> {
+        self.scripts
+            .iter()
+            .map(|(path, code)| (path.as_str(), code.as_deref()))
+    }
+
     pub(crate) fn readiness_issues(&self) -> impl Iterator<Item = (&str, &str, &str)> {
         self.diagnostics
             .iter()

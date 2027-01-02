@@ -187,7 +187,7 @@ impl Workspace {
             let path = selected.path;
             let package = &self.packages[path];
             if let Some(device) = &package.device {
-                devices.insert(device.to_lowercase(), device.as_str());
+                devices.insert(crate::ordinal_path_key(device), device.as_str());
             }
             let paths = std::iter::once(path)
                 .chain(package.companions.iter().flatten().map(String::as_str));
