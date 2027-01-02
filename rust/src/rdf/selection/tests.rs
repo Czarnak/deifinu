@@ -155,12 +155,12 @@ fn unreferenced_text_pages_are_pinned_without_depleting_the_list_budget() -> Res
         fs::copy(Path::new(SAVED).join(selected), saved.join(name))?;
     }
     let identification = saved.join(IDENTIFICATION).metadata()?.len();
-    let no_lists = read_with_budget(&saved, false, Instant::now(), identification)?;
+    let no_lists = read_with_budget(&saved, ReadMode::Bundle, Instant::now(), identification)?;
     assert!(!no_lists.files.contains_key(selected));
     let budget = identification
         + fs::copy(Path::new(SAVED).join(text), saved.join(text))?
         + saved.join(selected).metadata()?.len();
-    let source = read_with_budget(&saved, false, Instant::now(), budget)?;
+    let source = read_with_budget(&saved, ReadMode::Bundle, Instant::now(), budget)?;
     assert!(source.files.contains_key(selected));
     for name in [unused, invalid, wrong_case] {
         assert!(!source.files.contains_key(name));
@@ -168,7 +168,7 @@ fn unreferenced_text_pages_are_pinned_without_depleting_the_list_budget() -> Res
     let mut reader = source.snapshot().screens(Instant::now());
     reader.reserve_lists()?;
     assert_eq!(reader.remaining, 0);
-    assert!(read_with_budget(&saved, false, Instant::now(), budget - 1).is_err());
+    assert!(read_with_budget(&saved, ReadMode::Bundle, Instant::now(), budget - 1).is_err());
     assert!(Saved::open(&saved)?.files.contains_key(unused));
     fs::write(saved.join(unused), b"changed")?;
     assert!(source.snapshot().verify(Instant::now(), false).is_err());
@@ -177,7 +177,7 @@ fn unreferenced_text_pages_are_pinned_without_depleting_the_list_budget() -> Res
     // second page read. The first page in ordinal order consumes the budget.
     let duplicate = "general/textLibrary_02_1033.rdf";
     fs::copy(saved.join(selected), saved.join(duplicate))?;
-    let duplicate = read_with_budget(&saved, false, Instant::now(), budget)?;
+    let duplicate = read_with_budget(&saved, ReadMode::Bundle, Instant::now(), budget)?;
     let pages = lists::texts(&duplicate.files, Instant::now())?;
     assert!(pages.get(2, 42).is_none());
     Ok(())
@@ -201,7 +201,7 @@ fn unused_locales_stay_pinned_without_reserving_bytes_for_unavailable_graphics()
         if malformed {
             fs::write(saved.join("graphics/imageLibrary_127.rdf"), b"broken")?;
         }
-        let source = read_with_budget(&saved, false, Instant::now(), available + 6)?;
+        let source = read_with_budget(&saved, ReadMode::Bundle, Instant::now(), available + 6)?;
         assert_eq!(
             source.report().warning_codes,
             ["graphic-library-unavailable"]
@@ -229,6 +229,121 @@ fn unrelated_faceplates_are_pinned_without_charge_to_the_decode_budget() -> Resu
     assert!(Saved::open(&saved).is_err());
     fs::write(file, "changed")?;
     assert!(current.snapshot().verify(Instant::now(), false).is_err());
+    Ok(())
+}
+
+#[test]
+fn review_only_decodes_the_selected_type_and_its_children_but_pins_every_file() -> Result<()> {
+    let (_temp, _, saved) = project()?;
+    let plates = saved.join("faceplates");
+    fs::create_dir(&plates)?;
+    for id in [17, 18] {
+        fs::copy(
+            Path::new(SAVED).join(format!("faceplates/faceplate_{id}.rdf")),
+            plates.join(format!("FACEPLATE_{id}.RDF")),
+        )?;
+    }
+    let oversized = plates.join("faceplate_19.rdf");
+    fs::File::create(&oversized)?.set_len((32 * MIB + 1) as u64)?;
+    let source = Saved::open_for_review(&saved)?;
+    assert!(
+        source
+            .files
+            .keys()
+            .all(|key| !key.starts_with("faceplates/"))
+    );
+    let captured = source.capture_with_evidence(&["Outer_V_1_0".into()])?;
+    assert!(
+        captured.diagnostics.is_empty(),
+        "{:?}",
+        captured.diagnostics
+    );
+    assert_eq!(
+        captured.definitions,
+        ["Outer/v1.0/Outer.json", "Inner/v1.1/Inner.json"]
+    );
+    assert_eq!(captured.evidence.len(), 2);
+    let (files, diagnostics) = source.capture(&["Outer_V_2_0".into()])?;
+    assert!(files.is_empty());
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["code"], "rdf-faceplate-invalid");
+    assert_eq!(diagnostics[0]["path"], "faceplate_19.rdf");
+    assert_eq!(
+        diagnostics[0]["message"],
+        "RDF input exceeds the 32 MiB file limit."
+    );
+    fs::write(&oversized, b"broken")?;
+    assert!(source.capture(&["Outer_V_1_0".into()]).is_err());
+    let changed = Saved::open_for_review(&saved)?;
+    assert_ne!(source.snapshot().id, changed.snapshot().id);
+    assert!(changed.capture(&["Outer_V_1_0".into()])?.1.is_empty());
+    let (files, diagnostics) = changed.capture(&[])?;
+    assert_eq!(files.len(), 2);
+    assert_eq!(diagnostics[0]["path"], "faceplate_19.rdf");
+    Ok(())
+}
+
+#[test]
+fn review_charges_list_pages_twice_and_other_unique_pages_once() -> Result<()> {
+    let (_temp, _, saved) = project()?;
+    fs::create_dir(saved.join("faceplates"))?;
+    let table = "general/textListLibrary.rdf";
+    let listed = "general/textLibrary_2_1033.rdf";
+    let other = "general/textLibrary_3_1033.rdf";
+    let plate = "faceplates/faceplate_18.rdf";
+    let budget = saved.join(IDENTIFICATION).metadata()?.len()
+        + fs::copy(Path::new(SAVED).join(table), saved.join(table))?
+        + 2 * fs::copy(Path::new(SAVED).join(listed), saved.join(listed))?
+        + fs::copy(Path::new(SAVED).join(listed), saved.join(other))?
+        + fs::copy(Path::new(SAVED).join(plate), saved.join(plate))?;
+    let selected = ["Inner_V_1_1".into()];
+    let source = read_with_budget(&saved, ReadMode::Review, Instant::now(), budget)?;
+    assert!(source.files.contains_key(other));
+    assert!(source.capture(&selected)?.1.is_empty());
+    let short = read_with_budget(&saved, ReadMode::Review, Instant::now(), budget - 1)?;
+    let (_, diagnostics) = short.capture(&selected)?;
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["message"], READ_LIMIT);
+
+    // Both passes use only the ordinal-first spelling of a numeric page ID.
+    let first = "general/textLibrary_02_1033.rdf";
+    let invalid = "general/textLibrary_2_unused.rdf";
+    let wrong_case = "general/TEXTLIBRARY_2_1031.rdf";
+    for name in [first, invalid, wrong_case] {
+        fs::copy(saved.join(listed), saved.join(name))?;
+    }
+    let source = read_with_budget(&saved, ReadMode::Review, Instant::now(), budget)?;
+    assert!(source.capture(&selected)?.1.is_empty());
+    assert!(!source.files[first].is_empty());
+    assert!(source.files[listed].is_empty());
+    assert!(!source.files.contains_key(invalid));
+    assert!(!source.files.contains_key(wrong_case));
+    assert!(
+        lists::texts(&source.files, Instant::now())?
+            .get(2, 42)
+            .is_none()
+    );
+    fs::write(saved.join(invalid), b"changed")?;
+    assert!(source.snapshot().verify(Instant::now(), true).is_err());
+    Ok(())
+}
+
+#[test]
+fn review_charges_the_shared_budget_once_per_reachable_id() -> Result<()> {
+    let (_temp, _, saved) = project()?;
+    fs::create_dir(saved.join("faceplates"))?;
+    let mut budget = saved.join(IDENTIFICATION).metadata()?.len();
+    for id in [17, 18, 19] {
+        let file = format!("faceplates/faceplate_{id}.rdf");
+        budget += fs::copy(Path::new(SAVED).join(&file), saved.join(&file))?;
+    }
+    let source = read_with_budget(&saved, ReadMode::Review, Instant::now(), budget)?;
+    assert!(source.capture(&[])?.1.is_empty());
+    let source = read_with_budget(&saved, ReadMode::Review, Instant::now(), budget - 1)?;
+    let (_, diagnostics) = source.capture(&[])?;
+    assert_eq!(diagnostics.len(), 1);
+    assert_eq!(diagnostics[0]["path"], "faceplate_19.rdf");
+    assert_eq!(diagnostics[0]["message"], READ_LIMIT);
     Ok(())
 }
 

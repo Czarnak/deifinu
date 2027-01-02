@@ -143,6 +143,134 @@ fn nested_assets_and_script_targets_are_checked_relative_to_the_owning_package()
 }
 
 #[test]
+fn navigation_gap_does_not_discard_unrelated_captured_definitions() -> anyhow::Result<()> {
+    let path = std::path::Path::new("../tests/fixtures/producer-rdf/project/IM/HMI/I/1/Saved");
+    let mut saved = crate::rdf::Saved::open(&path.canonicalize()?)?;
+    let clean = saved.capture_with_evidence(&[])?;
+    let bytes = saved.files.get_mut("faceplates/faceplate_19.rdf").unwrap();
+    let original = br#"Faceplate.RaiseEvent("Pulse", {Code: String(Code)});"#;
+    let navigation = br#"HMIRuntime.UI.SysFct.ChangeScreen("Detail", "/");"#;
+    let at = bytes
+        .windows(original.len())
+        .position(|s| s == original)
+        .unwrap();
+    bytes[at..at + original.len()].fill(b' ');
+    bytes[at..at + navigation.len()].copy_from_slice(navigation);
+
+    let mixed = saved.capture_with_evidence(&[])?;
+    assert_eq!(mixed.definitions, clean.definitions);
+    assert_eq!(mixed.evidence, clean.evidence[..2]);
+    assert_eq!(
+        mixed.diagnostics,
+        [json!({
+            "path":"Outer_V_2_0","code":"required-screen","containedType":"Outer_V_2_0","severity":0,
+            "message":"Outer_V_2_0: Screen target 'Detail' is not uniquely included."
+        })]
+    );
+    Ok(())
+}
+
+#[test]
+fn capture_keeps_first_encounter_order_but_fingerprints_use_sorted_scope() {
+    let mut doc = Document {
+        manifest: json!({"contents":{"faceplates":[
+            {"containedType":"Root","path":"r","contentHash":"r",
+                "children":[{"containedType":"Parent","itemId":"1"}]},
+            {"containedType":"Parent","path":"p","contentHash":"p","children":[
+                {"containedType":"Z","itemId":"1"},
+                {"containedType":"A","itemId":"2"},
+                {"containedType":"Z","itemId":"3"}
+            ]},
+            {"containedType":"A","path":"a","contentHash":"a"},
+            {"containedType":"Z","path":"z","contentHash":"z"}
+        ]}}),
+        ..Document::default()
+    };
+    for path in ["r", "p", "a", "z"] {
+        doc.definitions.insert(path.into(), json!({}));
+    }
+
+    let capture = capture_evidence(&doc, 1, "saved-a").unwrap();
+    assert!(capture.gaps.is_empty());
+    let items = array(&capture.records[1]["dependencies"]);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["reference"]["name"], "Z");
+    assert_eq!(items[1]["reference"]["name"], "A");
+
+    // FaceplateDependencyCatalog hashes A before Z even when evidence lists Z first.
+    let child = |name: &str, item: &Value| {
+        json!({
+            "Reference":{"Kind":3,"Name":name,"ObjectId":null,"ElementId":null},
+            "Sha256":item["sha256"]
+        })
+    };
+    let bytes = crate::wire::bytes(&json!({
+        "FingerprintVersion":1,"ContentHash":"p",
+        "scope":[child("A", &items[1]), child("Z", &items[0])]
+    }))
+    .unwrap();
+    assert_eq!(
+        capture.records[0]["dependencies"][0]["sha256"],
+        crate::hash::sha256_hex(&bytes)
+    );
+}
+
+#[test]
+fn shared_child_gaps_are_reported_for_each_root_in_capture_order() {
+    let mut doc = Document {
+        manifest: json!({"contents":{"faceplates":[
+            {"containedType":"Parent","path":"p","contentHash":"p",
+                "children":[{"containedType":"Child","itemId":"1"}]},
+            {"containedType":"Child","path":"c","contentHash":"c"},
+            {"containedType":"Good","path":"g","contentHash":"g"}
+        ]}}),
+        ..Document::default()
+    };
+    doc.definitions.insert("p".into(), json!({}));
+    doc.definitions.insert("g".into(), json!({}));
+    doc.definitions.insert("c".into(), json!({
+        "screenItems":[{"type":"HmiSymbolicIOField","properties":{"ResourceList":"Missing"}}],
+        "scriptModules":[{"scripts":{"code":"HMIRuntime.UI.SysFct.ChangeScreen(\"Detail\", \"/\");"}}]
+    }));
+
+    let capture = capture_evidence(&doc, 1, "saved-a").unwrap();
+    assert_eq!(
+        capture.records,
+        [json!({"definitionHash":"g","sourceSnapshot":"saved-a","dependencies":[]})]
+    );
+    let gaps: Vec<_> = capture
+        .gaps
+        .iter()
+        .map(|(path, code, message)| (path.as_str(), code.as_str(), message.as_str()))
+        .collect();
+    assert_eq!(
+        gaps,
+        [
+            (
+                "Parent",
+                "required-faceplate-dependency",
+                "A Faceplate dependency is unavailable or ambiguous."
+            ),
+            (
+                "Parent",
+                "required-screen",
+                "Parent/1/Child: Screen target 'Detail' is not uniquely included."
+            ),
+            (
+                "Child",
+                "required-faceplate-dependency",
+                "A TextList dependency is unavailable or ambiguous."
+            ),
+            (
+                "Child",
+                "required-screen",
+                "Child: Screen target 'Detail' is not uniquely included."
+            ),
+        ]
+    );
+}
+
+#[test]
 fn an_external_graphic_requires_exact_evidence_for_the_current_definition() {
     let (mut doc, catalog) =
         view(json!({"ObjectType":"HmiFaceplateContainer","ContainedType":"Badge"}));
@@ -242,7 +370,9 @@ fn source_plate() -> (Document, Value, Vec<Value>) {
         ]}),
     );
     doc.lists = json!({"textLists":{"Statuses":text_list(12,8,"Open")}}).into();
-    let evidence = capture_evidence(&doc, 1, "saved-a").unwrap();
+    let capture = capture_evidence(&doc, 1, "saved-a").unwrap();
+    assert!(capture.gaps.is_empty());
+    let evidence = capture.records;
     assert_eq!(evidence[0]["dependencies"][0]["reference"]["elementId"], 8);
     (doc, catalog, evidence)
 }

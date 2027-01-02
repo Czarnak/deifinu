@@ -489,7 +489,9 @@ fn saved_review_is_read_only_and_bound_to_inputs_selection_and_destination() -> 
             status,
         )
     };
-    inspect("Project/registry", 1);
+    let nested = format!("{saved}/registry");
+    inspect(&nested, 1);
+    inspect("Project/registry", 0);
     let response = json_result(inspect("registry", 0));
     let token = response["review"]["token"].as_str().unwrap();
     assert_eq!(
@@ -518,12 +520,15 @@ fn saved_review_is_read_only_and_bound_to_inputs_selection_and_destination() -> 
     let original = fs::read_to_string(&task)?;
     fs::write(&task, format!("{original}\n"))?;
     register("registry", "Outer_V_1_0", 1);
-    for dest in ["registry", "other", "Project/registry"] {
+    for dest in ["registry", "other", "Project/registry", &nested] {
         assert!(!cwd.join(dest).exists());
     }
     fs::write(task, original)?;
     let result = register("registry", "Outer_V_1_0", 0);
-    assert!(String::from_utf8_lossy(&result.stdout).contains("Added 2"));
+    assert!(
+        String::from_utf8_lossy(&result.stdout)
+            .contains("Registry registry: 2 added, 0 already present, 0 conflicts.")
+    );
     assert_ne!(
         json_result(inspect("registry", 0))["review"]["token"],
         token

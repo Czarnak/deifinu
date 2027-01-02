@@ -182,10 +182,6 @@ impl Capture<'_, '_> {
                         &mut HashSet::from([1]),
                         &mut remaining,
                     )?;
-                    self.warnings.insert(
-                        "rdf-structured-local",
-                        "Structured tags and their arrays are retained for inspection only.",
-                    );
                 }
                 tags.push(tag);
             }

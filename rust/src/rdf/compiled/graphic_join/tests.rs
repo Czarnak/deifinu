@@ -71,8 +71,12 @@ Screens:
         + saved.join(images).metadata()?.len()
         + file.metadata()?.len()
         + list_bytes;
-    let limited =
-        crate::rdf::read_with_budget(&saved, false, std::time::Instant::now(), budget - 1)?;
+    let limited = crate::rdf::read_with_budget(
+        &saved,
+        crate::rdf::ReadMode::Bundle,
+        std::time::Instant::now(),
+        budget - 1,
+    )?;
     let error = limited.pair(&ws, ws.build(&[], &[])?, true).err().unwrap();
     assert_eq!(
         error.to_string(),

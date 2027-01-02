@@ -83,7 +83,7 @@ impl Saved {
             .file_name()
             .is_some_and(|n| n.eq_ignore_ascii_case("Saved"))
         {
-            return read(&path, false, Instant::now());
+            return read(&path, ReadMode::Bundle, Instant::now());
         }
         let folder = if is_project(&path) {
             path.parent().context("Missing project directory.")?
@@ -139,6 +139,7 @@ pub(super) struct Inputs {
 pub(super) struct Capture<'a> {
     root: &'a Path,
     start: Instant,
+    mode: ReadMode,
     fingerprint_bytes: u64,
     pub remaining: u64,
     inputs: Inputs,
@@ -159,16 +160,15 @@ pub(super) enum Source {
     HashOnly,
 }
 
-fn source(name: &str, capture_faceplates: bool) -> Source {
+fn source(name: &str, mode: ReadMode) -> Source {
     if matches!(name, IDENTIFICATION | MANIFEST | MAIN | STAMP) {
         return Source::Device;
     }
-    if name.starts_with("screens/") || (!capture_faceplates && name.starts_with("faceplates/")) {
+    if name.starts_with("screens/") || (mode != ReadMode::Full && name.starts_with("faceplates/")) {
         return Source::HashOnly;
     }
     let lower = name.to_ascii_lowercase();
-    // Faceplate properties can reference pages independently of text lists.
-    if !capture_faceplates && lower.starts_with("general/textlibrary_") {
+    if mode != ReadMode::Full && lower.starts_with("general/textlibrary_") {
         return Source::TextPage;
     }
     let Some(number) = lower
@@ -201,6 +201,54 @@ pub(super) struct ScreenReader<'a> {
     remaining: u64,
     list_bytes: u64,
     start: Instant,
+}
+
+pub(super) struct FaceplateReader<'a> {
+    root: &'a Path,
+    entries: HashMap<String, (&'a str, &'a FileStamp)>,
+    remaining: u64,
+    start: Instant,
+}
+
+pub(super) enum FaceplateInput {
+    Missing,
+    OverLimit(&'static str),
+    Bytes(Vec<u8>),
+}
+
+impl FaceplateReader<'_> {
+    pub(super) fn read(&mut self, file: &str) -> Result<FaceplateInput> {
+        check(self.start)?;
+        let Some(&(name, expected)) = self.entries.get(file) else {
+            return Ok(FaceplateInput::Missing);
+        };
+        // A per-file rejection leaves the balance intact. Once a cumulative
+        // reservation fails, subsequent reads cannot reuse those bytes.
+        if expected.length > 32 * MIB as u64 {
+            return Ok(FaceplateInput::OverLimit(
+                "RDF input exceeds the 32 MiB file limit.",
+            ));
+        }
+        if expected.length > self.remaining {
+            self.remaining = 0;
+            return Ok(FaceplateInput::OverLimit(READ_LIMIT));
+        }
+        let mut bytes = Vec::new();
+        let stamp = fingerprint(
+            &self.root.join(name),
+            false,
+            &mut self.remaining,
+            self.start,
+            Some(Retain {
+                bytes: &mut bytes,
+                limit: expected.length as usize,
+                optional_image: false,
+            }),
+        )
+        .context(CHANGED)?;
+        ensure!(stamp == *expected, CHANGED);
+        Ok(FaceplateInput::Bytes(bytes))
+    }
 }
 
 impl ScreenReader<'_> {
@@ -357,7 +405,7 @@ impl<'a> Capture<'a> {
     pub(super) fn new(
         root: &'a Path,
         start: Instant,
-        capture_faceplates: bool,
+        mode: ReadMode,
         remaining: u64,
     ) -> Result<Self> {
         let names = relative_paths(root, start)?;
@@ -379,12 +427,13 @@ impl<'a> Capture<'a> {
                 seen.insert(name.to_ascii_lowercase()),
                 "Duplicate compiled resource path {name}"
             );
-            let kind = source(&name, capture_faceplates);
+            let kind = source(&name, mode);
             pending.insert(name, kind);
         }
         Ok(Self {
             root,
             start,
+            mode,
             fingerprint_bytes,
             remaining,
             inputs: Inputs {
@@ -439,14 +488,18 @@ impl<'a> Capture<'a> {
             files.insert(key, data);
         }
         if group == Source::Tables && self.pending.values().any(|kind| *kind == Source::TextPage) {
-            let select = lists::required_text_pages(&files, self.start)?;
+            let select = lists::text_page_selector(&files, self.start)?;
+            let review = self.mode == ReadMode::Review;
             let requested: Vec<_> = self
                 .pending
                 .keys()
-                .filter_map(|name| select(name).map(|ids| (name.clone(), ids)))
+                .filter_map(|name| {
+                    let (ids, listed) = select(name)?;
+                    (review || listed).then(|| (name.clone(), ids, listed))
+                })
                 .collect();
             let mut seen = HashSet::new();
-            for (name, ids) in requested {
+            for (name, ids, listed) in requested {
                 if !seen.insert(ids) {
                     // Keep the duplicate name for localized::read to invalidate
                     // the collection. Only the first page consumes read bytes.
@@ -456,6 +509,14 @@ impl<'a> Capture<'a> {
                 let bytes = self
                     .read_file(name.clone(), false)?
                     .context("Missing RDF text page.")?;
+                // Faceplate review reads all pages after the list pass. Charge
+                // shared pages in both passes while retaining just one copy.
+                if review && listed {
+                    self.remaining = self
+                        .remaining
+                        .checked_sub(bytes.len() as u64)
+                        .context(READ_LIMIT)?;
+                }
                 files.insert(name, bytes);
             }
         }
@@ -495,6 +556,26 @@ impl<'a> Capture<'a> {
 }
 
 impl Inputs {
+    pub(super) fn faceplates<'a>(
+        &'a self,
+        root: &'a Path,
+        start: Instant,
+        remaining: u64,
+    ) -> FaceplateReader<'a> {
+        let entries = self
+            .saved
+            .iter()
+            .filter(|(name, _)| name.starts_with("faceplates/"))
+            .map(|(name, stamp)| (name.to_ascii_lowercase(), (name.as_str(), stamp)))
+            .collect();
+        FaceplateReader {
+            root,
+            entries,
+            remaining,
+            start,
+        }
+    }
+
     pub(super) fn screens<'a>(
         &'a self,
         root: &'a Path,
@@ -526,7 +607,7 @@ impl Inputs {
     }
 
     pub(super) fn verify(&self, root: &Path, start: Instant) -> Result<()> {
-        let current = Capture::new(root, start, false, 0)
+        let current = Capture::new(root, start, ReadMode::Bundle, 0)
             .and_then(Capture::finish)
             .context(CHANGED)?;
         ensure!(*self == current, CHANGED);

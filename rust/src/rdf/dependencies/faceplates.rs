@@ -3,10 +3,12 @@ use serde_json::Value;
 
 impl Walker<'_> {
     pub(super) fn require(&mut self, package: &Value, reference: Reference) {
-        self.requirements
+        let references = self
+            .requirements
             .entry(text(&package["containedType"]).into())
-            .or_default()
-            .insert(reference);
+            .or_default();
+        let index = references.len();
+        references.entry(reference).or_insert(index);
     }
 
     pub(super) fn faceplate(&mut self, token: &str, location: &str) {
@@ -21,7 +23,11 @@ impl Walker<'_> {
         if !self.visited.insert(token.into()) {
             return;
         }
-        let location = format!("{location}/{token}");
+        let location = if location.is_empty() {
+            token.to_owned()
+        } else {
+            format!("{location}/{token}")
+        };
         let Some(root) = self.doc.definitions.get(text(&entry["path"])) else {
             self.gap(
                 "required-faceplate",

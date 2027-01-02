@@ -45,8 +45,8 @@ impl Capture<'_, '_> {
         // Never reinterpret permission identifiers as text or graphic IDs.
         if property == 100 {
             self.warnings.insert(
-                "rdf-authorization",
-                "Compiled authorization retained. Protected interactions are disabled offline.",
+                "rdf-authorization-restricted",
+                "Compiled authorization is retained. Protected interactions are disabled offline.",
             );
             return Ok(
                 json!({"$type":"ChromID","flags":7,"systemId":system,"objectId":owner,"elementId":element}),
@@ -59,10 +59,9 @@ impl Capture<'_, '_> {
                 .get(&element)
                 .context("Missing compiled faceplate graphic.")?;
             let path = format!("graphics/graphic_{element}.{format}");
-            if !self.assets.contains_key(&path) {
-                self.reserve(bytes.len())?;
-                self.assets.insert(path.clone(), bytes.to_vec());
-            }
+            // Some converter rows are never bound. Keep a borrowed reference
+            // until the capture knows which graphics it will write.
+            self.assets.entry(path.clone()).or_insert(bytes);
             return Ok(json!({"graphic":path}));
         }
         let text = self
@@ -315,6 +314,13 @@ impl Capture<'_, '_> {
             owners.insert(id, owner);
         }
         parts.end()?;
+        // The managed mapper attaches parts before dynamics and event handlers.
+        // Keep their position while assembly below moves each part exactly once.
+        for owner in children.keys() {
+            elements
+                .get_mut(owner)
+                .context("Missing faceplate element.")?["parts"] = json!([]);
+        }
         self.dynamics(entries, &mut elements, definition)?;
         self.aliases(&mut elements, &owners, definition)?;
         self.scripts(entries, &mut elements, definition)?;

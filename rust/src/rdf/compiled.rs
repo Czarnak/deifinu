@@ -49,6 +49,11 @@ impl Stamp {
             .screens(&self.root, start, self.screen_budget, self.list_bytes)
     }
 
+    pub(super) fn faceplates(&self, start: Instant) -> selection::FaceplateReader<'_> {
+        self.inputs
+            .faceplates(&self.root, start, self.screen_budget - self.list_bytes)
+    }
+
     pub(crate) fn verify(&self, start: Instant, _full: bool) -> Result<()> {
         if let Some(source) = &self.workspace {
             source.verify()?;
@@ -105,6 +110,7 @@ impl Image {
 
 pub struct Saved {
     pub(super) stamp: Stamp,
+    pub(super) review_start: Option<Instant>,
     pub(super) report: Probe,
     pub(super) identity: identity::Identity,
     pub(super) software: Option<String>,
@@ -114,7 +120,10 @@ pub struct Saved {
 
 impl Saved {
     pub fn open(path: &Path) -> Result<Self> {
-        read(path, true, Instant::now())
+        read(path, ReadMode::Full, Instant::now())
+    }
+    pub(crate) fn open_for_review(path: &Path) -> Result<Self> {
+        read(path, ReadMode::Review, Instant::now())
     }
     pub(crate) fn snapshot(&self) -> &Stamp {
         &self.stamp

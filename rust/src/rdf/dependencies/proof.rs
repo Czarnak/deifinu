@@ -1,6 +1,6 @@
 //! Evidence is bound to the entire set of references of a registry definition.
 //! Fingerprints use the field order and escaping from FaceplateDependencyCatalog.
-use super::{Document, Gaps, array, text};
+use super::{CaptureEvidence, Document, Gaps, MAX_GAPS, array, text};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -38,7 +38,10 @@ impl Reference {
     }
 }
 
-pub(super) type Requirements = BTreeMap<String, BTreeSet<Reference>>;
+// Keys provide canonical fingerprint order. The first encounter index preserves
+// the dependency array order used by managed review tokens.
+type References = BTreeMap<Reference, usize>;
+pub(super) type Requirements = BTreeMap<String, References>;
 
 #[derive(Default)]
 pub(super) struct Evidence<'a> {
@@ -56,23 +59,43 @@ pub(super) fn capture(
     entries: &BTreeMap<&str, &Value>,
     requirements: &Requirements,
     snapshot: &str,
-) -> anyhow::Result<Vec<Value>> {
+    mut gaps: BTreeMap<&str, Gaps>,
+) -> CaptureEvidence {
     let mut catalog = Catalog::new(doc, graphics, entries, requirements);
-    let mut records = Vec::new();
+    let mut capture = CaptureEvidence::default();
     for entry in array(&doc.manifest["contents"]["faceplates"]) {
         let token = text(&entry["containedType"]);
+        let mut issues = gaps.remove(token).unwrap_or_default();
         let mut dependencies = Vec::new();
-        for reference in requirements.get(token).into_iter().flatten() {
-            let hash = catalog.resolve(reference, 0).ok_or_else(|| {
-                anyhow::anyhow!("Faceplate '{token}' has an unavailable or ambiguous dependency.")
-            })?;
-            dependencies.push(json!({"reference":reference,"sha256":hash}));
+        let mut ordered: Vec<_> = requirements.get(token).into_iter().flatten().collect();
+        ordered.sort_unstable_by_key(|(_, index)| **index);
+        for (reference, _) in ordered {
+            if let Some(hash) = catalog.resolve(reference, 0) {
+                dependencies.push(json!({"reference":reference,"sha256":hash}));
+            } else if issues.len() < MAX_GAPS {
+                let kind = match reference.kind {
+                    0 => "TextList",
+                    1 => "GraphicList",
+                    2 => "Graphic",
+                    3 => "Faceplate",
+                    _ => unreachable!("only captured references are checked"),
+                };
+                issues.insert((
+                    token.into(),
+                    "required-faceplate-dependency".into(),
+                    format!("A {kind} dependency is unavailable or ambiguous."),
+                ));
+            }
         }
-        records.push(json!({
+        if !issues.is_empty() {
+            capture.gaps.extend(issues);
+            continue;
+        }
+        capture.records.push(json!({
             "definitionHash":entry["contentHash"], "sourceSnapshot":snapshot, "dependencies":dependencies,
         }));
     }
-    Ok(records)
+    capture
 }
 
 pub(super) fn verify(
@@ -94,7 +117,7 @@ pub(super) fn verify(
         if let Some(dependencies) = requirements.get(token)
             && visited.insert(token)
         {
-            for child in dependencies.iter().filter(|r| r.kind == 3) {
+            for child in dependencies.keys().filter(|r| r.kind == 3) {
                 if let Some(name) = child.name.as_deref() {
                     order(name, requirements, visited, out);
                 }
@@ -187,7 +210,7 @@ impl<'a> Catalog<'a> {
 
     fn verify_record(
         &mut self,
-        required: &BTreeSet<Reference>,
+        required: &References,
         record: &Value,
         evidence: &Evidence<'_>,
     ) -> Option<Rebindings> {
@@ -200,7 +223,7 @@ impl<'a> Catalog<'a> {
         let mut bindings = BTreeMap::new();
         for item in dependencies {
             let reference = serde_json::from_value::<Reference>(item["reference"].clone()).ok()?;
-            if !required.contains(&reference) || !seen.insert(reference.clone()) {
+            if !required.contains_key(&reference) || !seen.insert(reference.clone()) {
                 return None;
             }
             let digest = item["sha256"].as_str()?;
@@ -296,7 +319,7 @@ impl<'a> Catalog<'a> {
                 let name = reference.name.as_deref()?;
                 let hash = self.entries.get(name)?.get("contentHash")?.as_str()?;
                 let mut scope = Vec::new();
-                for child in self.requirements.get(name).into_iter().flatten() {
+                for (child, _) in self.requirements.get(name).into_iter().flatten() {
                     let target = self
                         .bindings
                         .get(name)

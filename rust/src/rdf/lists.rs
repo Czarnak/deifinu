@@ -61,10 +61,11 @@ impl Library {
     }
 }
 
-pub(super) fn required_text_pages(
+/// Match a page by its numeric IDs and report whether lists reference it.
+pub(super) fn text_page_selector(
     files: &BTreeMap<String, Vec<u8>>,
     start: Instant,
-) -> Result<impl Fn(&str) -> Option<Key> + use<>> {
+) -> Result<impl Fn(&str) -> Option<(Key, bool)> + use<>> {
     let mut collections = HashSet::new();
     if let Some((_, data)) = files
         .iter()
@@ -80,7 +81,8 @@ pub(super) fn required_text_pages(
     Ok(move |name: &str| {
         // TryReadPageIds compares the filename prefix using ordinal casing.
         name.strip_prefix("general/textLibrary_")?;
-        localized::page_ids(name).filter(|(collection, _)| collections.contains(collection))
+        let ids = localized::page_ids(name)?;
+        Some((ids, collections.contains(&ids.0)))
     })
 }
 

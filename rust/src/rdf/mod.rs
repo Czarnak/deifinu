@@ -101,7 +101,7 @@ fn check(start: Instant) -> Result<()> {
 
 pub fn probe(saved: &Path) -> Result<Probe> {
     let start = Instant::now();
-    let mut saved = read(saved, false, start)?;
+    let mut saved = read(saved, ReadMode::Bundle, start)?;
     filter_renderer_keys(&mut saved.report, &mut saved.images);
     // List resolution needs graphic IDs and names, not a second copy of
     // image payloads or an output workspace.
@@ -174,19 +174,21 @@ fn compile_timestamp(data: &[u8]) -> Option<String> {
         .or_else(|| crate::timestamps::parse_compile_time(&format!("{text}Z")))
 }
 
-fn read(saved: &Path, capture_faceplates: bool, start: Instant) -> Result<Saved> {
-    read_with_budget(saved, capture_faceplates, start, 128 * MIB as u64)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadMode {
+    Bundle,
+    Full,
+    Review,
 }
 
-fn read_with_budget(
-    saved: &Path,
-    capture_faceplates: bool,
-    start: Instant,
-    budget: u64,
-) -> Result<Saved> {
+fn read(saved: &Path, mode: ReadMode, start: Instant) -> Result<Saved> {
+    read_with_budget(saved, mode, start, 128 * MIB as u64)
+}
+
+fn read_with_budget(saved: &Path, mode: ReadMode, start: Instant, budget: u64) -> Result<Saved> {
     let saved = std::path::absolute(saved)?;
     let number = selection::device_number(&saved)?;
-    let mut capture = selection::Capture::new(&saved, start, capture_faceplates, budget)?;
+    let mut capture = selection::Capture::new(&saved, start, mode, budget)?;
     let mut files = capture.files(selection::Source::Device)?;
     let mut identity = identity::identify(&files[IDENTIFICATION], start)?;
     let software = files
@@ -218,7 +220,7 @@ fn read_with_budget(
     files.extend(capture.files(selection::Source::Tables)?);
     let list_bytes = screen_budget - capture.remaining;
     let inputs = capture.finish()?;
-    if capture_faceplates {
+    if mode != ReadMode::Bundle {
         filter_renderer_keys(&mut report, &mut images);
     }
     if selection::has_unsaved_context(&saved, start)? {
@@ -228,9 +230,10 @@ fn read_with_budget(
         );
     }
     let stamp = Stamp::new(saved.canonicalize()?, inputs, screen_budget, list_bytes);
-    stamp.verify(start, capture_faceplates)?;
+    stamp.verify(start, mode != ReadMode::Bundle)?;
     Ok(Saved {
         stamp,
+        review_start: (mode == ReadMode::Review).then_some(start),
         report,
         identity,
         software,

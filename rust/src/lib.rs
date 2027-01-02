@@ -12,6 +12,23 @@ mod values;
 pub mod vci;
 mod wire;
 
+/// Key for case-insensitive ordinal path sets. Case changes must stay
+/// one-to-one (e.g. sharp s is distinct from "SS"). The managed comparer
+/// also keeps dotless i and long s separate from their ASCII counterparts.
+pub(crate) fn ordinal_path_key(path: &str) -> String {
+    path.chars()
+        .map(|ch| {
+            let mut upper = ch.to_uppercase();
+            let first = upper.next().unwrap();
+            if matches!(ch, 'ı' | 'ſ') || upper.next().is_some() {
+                ch
+            } else {
+                first
+            }
+        })
+        .collect()
+}
+
 /// Bundle producer metadata follows the desktop product release, independently
 /// of Cargo's package version and the Siemens worker version.
 pub fn product_version() -> &'static str {

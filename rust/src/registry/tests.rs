@@ -79,6 +79,196 @@ fn imports_reopens_resolves_conflicts_and_checks_for_tampering() -> Result<()> {
 }
 
 #[test]
+fn registering_an_existing_hash_publishes_only_new_evidence_warnings_and_choices() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    store.add(&capture)?;
+    let catalog = root.join("catalog.json");
+    let warning = json!({"code":"rdf-tag-quality","containedType":TOKEN,"severity":1,
+        "message":"A&B","path":"Valve"});
+    let evidence = json!({"sourceSnapshot":"🔧","definitionHash":HASH,"dependencies":[
+        {"sha256":HASH,"reference":{"name":"Über","kind":1}}
+    ]});
+    let (entries, _) = package::capture(&capture)?;
+    let result = store.import(
+        entries,
+        vec![warning.clone()],
+        vec![evidence.clone()],
+        &BTreeMap::from([(TOKEN.into(), HASH.into())]),
+    )?;
+    assert_eq!(result["existing"], 1);
+    assert_eq!(result["added"], 0);
+    let expected = r#"{"formatVersion":1,"entries":["HASH"],"choices":{"DemoValve_V_1_0":"HASH"},"evidence":[{"definitionHash":"HASH","sourceSnapshot":"\uD83D\uDD27","dependencies":[{"reference":{"kind":1,"name":"\u00DCber","objectId":null,"elementId":null},"sha256":"HASH"}]}],"warnings":{"HASH":[{"path":"Valve","message":"A\u0026B","code":"rdf-tag-quality","containedType":"DemoValve_V_1_0","severity":1}]}}"#.replace("HASH", HASH);
+    assert_eq!(fs::read_to_string(&catalog)?, expected);
+    let mut reopened = Registry::open(&root)?;
+    assert_eq!(reopened.list()["entries"][0]["warnings"][0], warning);
+    reopened.add(&capture)?;
+    let (entries, _) = package::capture(&capture)?;
+    reopened.import(entries, vec![], vec![evidence.clone()], &BTreeMap::new())?;
+    assert_eq!(fs::read_to_string(&catalog)?, expected);
+
+    let (entries, _) = package::capture(&capture)?;
+    let mut conflicting = evidence;
+    conflicting["dependencies"][0]["sha256"] = json!("0".repeat(64));
+    let err = reopened
+        .import(entries, vec![], vec![conflicting], &BTreeMap::new())
+        .unwrap_err();
+    assert!(err.to_string().contains("different evidence"));
+    assert_eq!(reopened.index_bytes()?, expected.as_bytes());
+    assert_eq!(fs::read_to_string(catalog)?, expected);
+    Ok(())
+}
+
+#[test]
+fn index_orders_choices_and_snapshots_as_utf16_and_skips_empty_warnings() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let mut store = Registry::open(&dir.path().join("registry"))?;
+    for key in ["\u{e000}", "🚀"] {
+        store.index.choices.insert(key.into(), HASH.into());
+        store
+            .index
+            .evidence
+            .push(json!({"definitionHash":HASH,"sourceSnapshot":key,"dependencies":[]}));
+    }
+    store.index.warnings.insert(HASH.into(), vec![]);
+    let bytes = String::from_utf8(store.index_bytes()?)?;
+    assert!(bytes.contains(r#""choices":{"\uD83D\uDE80":"#));
+    assert!(
+        bytes.contains(r#""sourceSnapshot":"\uD83D\uDE80","dependencies":[]},{"definitionHash""#)
+    );
+    assert!(!bytes.contains("warnings"));
+    Ok(())
+}
+
+#[test]
+fn invalid_selection_does_not_publish_staged_entries() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    let (entries, _) = package::capture(&capture)?;
+    let choices = BTreeMap::from([("Other".into(), HASH.into())]);
+    assert!(store.import(entries, vec![], vec![], &choices).is_err());
+    assert!(store.entries.is_empty());
+    assert!(!root.exists());
+    Ok(())
+}
+
+#[test]
+fn nullable_warnings_reopen_and_invalid_simulation_warnings_are_rejected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    store.add(&capture)?;
+    let catalog = root.join("catalog.json");
+    let mut index: Value = serde_json::from_slice(&fs::read(&catalog)?)?;
+    index["warnings"] = Value::Null;
+    fs::write(&catalog, index.to_string())?;
+    assert_eq!(Registry::open(&root)?.index_bytes()?, store.index_bytes()?);
+    index["warnings"][HASH] = json!([{
+        "path": "Pump", "message": "Unsupported warning", "severity": 1,
+        "code": "unknown", "containedType": TOKEN
+    }]);
+    fs::write(catalog, index.to_string())?;
+    assert_eq!(
+        Registry::open(&root).err().unwrap().to_string(),
+        "Invalid faceplate registry warning."
+    );
+    Ok(())
+}
+
+#[test]
+fn missing_capture_and_invalid_selection_leave_the_registry_absent() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("registry");
+    let missing = dir.path().join("absent");
+    let mut store = Registry::open(&root)?;
+    assert_eq!(
+        store.add(&missing).unwrap_err().to_string(),
+        format!("Could not find a part of the path '{}'.", missing.display())
+    );
+    assert_eq!(
+        store.select(TOKEN, HASH).unwrap_err().to_string(),
+        "Faceplate selection does not name an entry in the registry."
+    );
+    assert!(!root.exists());
+    Ok(())
+}
+
+#[test]
+fn failed_first_file_in_a_new_graphics_directory_does_not_block_retry() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    let (mut entries, _) = package::capture(&capture)?;
+    // The path passes the portable path policy but exceeds the filesystem's
+    // component limit only after the parent directories have been created.
+    let path = format!("graphics/new/nested/{}.png", "a".repeat(300));
+    entries[0].files.insert(path, vec![1]);
+    assert!(
+        store
+            .import(entries, vec![], vec![], &BTreeMap::new())
+            .is_err()
+    );
+    assert!(!root.join(".registry-transaction").exists());
+    assert_eq!(store.add(&capture)?["added"], 1);
+    Ok(())
+}
+
+#[test]
+fn publication_rejects_an_unsafe_staged_path_before_writing_files() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    let (mut entries, _) = package::capture(&capture)?;
+    entries[0].files.insert("../other".into(), vec![1]);
+    assert!(
+        store
+            .import(entries, vec![], vec![], &BTreeMap::new())
+            .is_err()
+    );
+    assert!(store.entries.is_empty());
+    assert!(!root.exists());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn failed_catalog_replacement_preserves_the_old_registry_and_removes_new_folders() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    store.add(&capture)?;
+    store.select(TOKEN, HASH)?;
+    let before = store.index_bytes()?;
+    let catalog = root.join("catalog.json");
+    let _hold = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(&catalog)?;
+    store.select(TOKEN, HASH)?;
+    fs::write(
+        capture.join("DemoValve/v1.0/graphics/symbol.png"),
+        [4, 5, 6],
+    )?;
+    assert!(store.add(&capture).is_err());
+    assert_eq!(store.index_bytes()?, before);
+    assert_eq!(fs::read(catalog)?, before);
+    assert_eq!(fs::read_dir(root.join("entries"))?.count(), 1);
+    assert!(!root.join(".registry-transaction").exists());
+    Ok(())
+}
+
+#[test]
 fn reports_missing_graphics_but_rejects_escaping_paths_and_invalid_definitions() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let capture = capture(dir.path());
@@ -134,6 +324,24 @@ fn rejects_duplicate_choices_in_published_and_legacy_catalogs() -> Result<()> {
 }
 
 #[test]
+fn concurrent_migration_retries_the_catalog_after_legacy_loading_fails() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    store.add(&capture)?;
+    store.select(TOKEN, HASH)?;
+    // Model an initial catalog miss followed by first publication while this
+    // reader was enumerating legacy folders and choices.
+    fs::write(root.join("choices.json"), "incomplete")?;
+    let reopened = Registry::read_legacy_or_migrated(&root, true)?;
+    assert_eq!(reopened.index_bytes()?, store.index_bytes()?);
+    fs::remove_file(root.join("catalog.json"))?;
+    assert!(Registry::open(&root).is_err());
+    Ok(())
+}
+
+#[test]
 fn recovers_an_interrupted_publication_and_keeps_choices() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let capture = capture(dir.path());
@@ -163,6 +371,92 @@ fn recovers_an_interrupted_publication_and_keeps_choices() -> Result<()> {
         reopened.resolve(TOKEN)?,
         Resolution::Resolved { .. }
     ));
+    Ok(())
+}
+
+#[test]
+fn a_forged_journal_cannot_delete_unrelated_files_inside_a_hash_directory() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    store.add(&capture)?;
+    let hash = "0".repeat(64);
+    let orphan = root.join("entries").join(&hash);
+    let stage = root.join(".registry-transaction");
+    fs::create_dir(&orphan)?;
+    fs::create_dir(&stage)?;
+    fs::write(orphan.join("notes.txt"), "keep")?;
+    fs::write(stage.join("created.json"), json!([hash]).to_string())?;
+    assert!(store.select(TOKEN, &hash).is_err());
+    assert_eq!(fs::read_to_string(orphan.join("notes.txt"))?, "keep");
+    assert!(stage.join("created.json").exists());
+    Ok(())
+}
+
+#[test]
+fn recovery_checks_payload_and_exact_tree_in_both_entry_locations() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    let mut other = Registry::open(&dir.path().join("other"))?;
+    other.add(&capture)?;
+    fs::create_dir_all(root.join("entries"))?;
+    fs::write(root.join("catalog.json"), store.index_bytes()?)?;
+    let stage = root.join(".registry-transaction");
+    fs::create_dir(&stage)?;
+    fs::write(stage.join("created.json"), json!([HASH]).to_string())?;
+    let orphan = root.join("entries").join(HASH);
+    fs::rename(other.root.join("entries").join(HASH), &orphan)?;
+    let extra = orphan.join("graphics/notes.txt");
+    fs::write(&extra, "keep")?;
+    assert!(store.add(&capture).is_err());
+    assert_eq!(fs::read_to_string(&extra)?, "keep");
+    fs::remove_file(extra)?;
+    fs::write(orphan.join("graphics/symbol.png"), [0])?;
+    assert!(store.add(&capture).is_err());
+    assert!(orphan.exists());
+    fs::write(orphan.join("graphics/symbol.png"), [1, 2, 3])?;
+    let trash = stage.join(HASH);
+    fs::rename(&orphan, &trash)?;
+    fs::write(trash.join("notes.txt"), "keep")?;
+    assert!(store.add(&capture).is_err());
+    assert_eq!(fs::read_to_string(trash.join("notes.txt"))?, "keep");
+    fs::remove_file(trash.join("notes.txt"))?;
+    assert_eq!(store.add(&capture)?["added"], 1);
+    assert!(!stage.exists());
+    Ok(())
+}
+
+#[cfg(windows)]
+#[test]
+fn a_locked_graphic_keeps_the_entire_rollback_package_for_retry() -> Result<()> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let root = dir.path().join("registry");
+    let mut store = Registry::open(&root)?;
+    let mut other = Registry::open(&dir.path().join("other"))?;
+    other.add(&capture)?;
+    let stage = root.join(".registry-transaction");
+    fs::create_dir_all(&stage)?;
+    let package = stage.join(HASH);
+    fs::rename(other.root.join("entries").join(HASH), &package)?;
+    fs::write(stage.join("created.json"), json!([HASH]).to_string())?;
+    let hold = fs::File::options()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(package.join("graphics/symbol.png"))?;
+    assert!(store.add(&capture).is_err());
+    assert!(package.join("definition.json").exists());
+    assert!(package.join("entry.json").exists());
+    assert!(stage.join("created.json").exists());
+    drop(hold);
+    assert_eq!(store.add(&capture)?["added"], 1);
+    assert!(!stage.exists());
     Ok(())
 }
 
@@ -199,6 +493,32 @@ fn rejects_linked_graphics_and_registry_paths() -> Result<()> {
     assert_eq!(store.add(&capture)?["added"], 0);
     symlink(&capture, &path)?;
     assert!(Registry::open(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn registry_writers_recheck_ancestor_links_after_the_initial_open() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let capture = capture(dir.path());
+    let target = dir.path().join("workspace");
+    let ancestor = dir.path().join("parent");
+    let path = ancestor.join("registry");
+    let mut store = Registry::open(&path)?;
+    fs::create_dir(&target)?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&target, &ancestor)?;
+    #[cfg(windows)]
+    assert!(std::process::Command::new("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-Command"])
+        .arg("New-Item -ItemType Junction -Path $env:LINK -Target $env:DEST -ErrorAction Stop | Out-Null")
+        .env("LINK", &ancestor)
+        .env("DEST", &target)
+        .output()?.status.success());
+    assert!(store.add(&capture).is_err());
+    assert!(!target.join("registry").exists());
+    fs::create_dir(target.join("registry"))?;
+    assert!(store.select(TOKEN, HASH).is_err());
+    assert_eq!(fs::read_dir(target.join("registry"))?.count(), 0);
     Ok(())
 }
 

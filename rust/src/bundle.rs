@@ -172,9 +172,37 @@ macro_rules! schema {
 }
 
 pub fn validate_faceplate(value: &Value) -> Result<()> {
+    use jsonschema::error::{TypeKind, ValidationErrorKind};
     schema!("faceplate-definition")
         .validate(value)
-        .map_err(|e| anyhow::anyhow!("{e}"))
+        .map_err(|e| {
+            // A schema error's Display includes the offending value, which
+            // can be an entire retained script or a large nested definition.
+            let mut field = String::new();
+            for part in e.instance_path().as_str().split('/').skip(1) {
+                if part.len() > 80 || field.len() > 160 || part.chars().any(char::is_control) {
+                    field.push_str("...");
+                    break;
+                }
+                if !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()) {
+                    field.push_str(&format!("[{part}]"));
+                } else {
+                    if !field.is_empty() {
+                        field.push('.');
+                    }
+                    field.push_str(&part.replace("~1", "/").replace("~0", "~"));
+                }
+            }
+            match e.kind() {
+                ValidationErrorKind::Type {
+                    kind: TypeKind::Single(expected),
+                } => {
+                    anyhow::anyhow!("Faceplate definition {field} must have JSON type {expected}.")
+                }
+                _ if field.is_empty() => anyhow::anyhow!("Invalid faceplate definition."),
+                _ => anyhow::anyhow!("Invalid faceplate definition at {field}."),
+            }
+        })
 }
 
 #[derive(Default)]

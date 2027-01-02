@@ -38,7 +38,7 @@ struct Source<'a> {
 
 struct Capture<'a, 'b> {
     source: &'a Source<'b>,
-    assets: Files,
+    assets: BTreeMap<String, &'b [u8]>,
     children: Vec<(u32, String)>,
     warnings: BTreeMap<&'static str, &'static str>,
     remaining: usize,
@@ -55,19 +55,14 @@ impl Capture<'_, '_> {
         Ok(())
     }
 
-    fn decode(&mut self, id: u32, token: &str) -> Result<Value> {
+    fn decode(&mut self, id: u32, token: &str, bytes: &[u8]) -> Result<Value> {
         let (kind, version) = token
             .rsplit_once("_V_")
             .context("Missing compiled faceplate version.")?;
         let version = version.replace('_', ".");
-        let bytes = self
-            .source
-            .faceplates
-            .get(&format!("faceplates/faceplate_{id}.rdf"))
-            .context("Missing compiled faceplate file.")?;
         ensure!(
-            bytes.len() <= 16 * MIB,
-            "Compiled faceplate file exceeds the limit."
+            bytes.len() <= 32 * MIB,
+            "RDF input exceeds the 32 MiB file limit."
         );
         let roots = catalog::roots(bytes, false, self.source.start)?;
         let screen = roots
@@ -94,7 +89,14 @@ impl Capture<'_, '_> {
                     && matches!(r.kind, 274 | 275 | 276 | 277 | 288 | 293 | 336)),
             "Unsupported compiled faceplate catalog."
         );
-        let mut definition = json!({"type":kind,"version":version,"compiledName":token,"unresolved":[],"customTypes":[]});
+        // The review token binds the serialized file, not just its semantic
+        // content hash. Reserve the mapper's field order before decoding the
+        // interface needed by the visual and script projections.
+        let mut definition = json!({
+            "type":kind, "version":version, "compiledName":token,
+            "faceplate":null, "screenItems":[], "unresolved":[],
+            "localTags":[], "interface":[], "customTypes":[]
+        });
         self.interface(
             catalog::unique(&roots, 321, 0x02000010)?.payload(),
             &entries,
@@ -103,7 +105,7 @@ impl Capture<'_, '_> {
         self.visual(&entries, &mut definition)?;
         ensure!(
             definition["faceplate"]["properties"]["Name"] == token,
-            "Compiled faceplate name does not match the capture."
+            "The compiled screen name does not match the requested faceplate type and version."
         );
         crate::bundle::validate_faceplate(&definition)?;
         Ok(definition)
@@ -129,19 +131,26 @@ fn graphic_paths<'a>(value: &'a Value, used: &mut HashSet<&'a str>) {
     }
 }
 
+const CAPTURE_LIMIT: &str = "The capture exceeds its file or catalog byte limit.";
+
+fn capture_balance(remaining: usize, lengths: impl IntoIterator<Item = usize>) -> Result<usize> {
+    lengths.into_iter().try_fold(remaining, |balance, length| {
+        ensure!(length <= 16 * MIB, CAPTURE_LIMIT);
+        balance.checked_sub(length).context(CAPTURE_LIMIT)
+    })
+}
+
 struct Package {
-    ports: parts::Ports,
+    interfaces: parts::Interfaces,
     metadata: Value,
     files: Files,
-    depth: usize,
+    linked: bool,
     warnings: BTreeMap<&'static str, &'static str>,
 }
 struct Graph<'a> {
     source: Source<'a>,
     ids: HashMap<&'a str, u32>,
-    // None marks a failed or active entry. Repeated edges cannot cause
-    // exponential work and cycles cannot resolve to a partially read capture.
-    packages: BTreeMap<String, Option<Package>>,
+    packages: BTreeMap<String, Package>,
     remaining: usize,
 }
 
@@ -159,23 +168,12 @@ impl<'a> Graph<'a> {
             source,
             ids,
             packages: BTreeMap::new(),
-            remaining: 64 * MIB,
+            remaining: 128 * MIB,
         }
     }
 
-    fn load(&mut self, token: &str, depth: usize) -> Result<()> {
+    fn load(&mut self, token: &str, bytes: &[u8]) -> Result<()> {
         check(self.source.start)?;
-        ensure!(depth < 8, "Compiled faceplate nesting exceeds the limit.");
-        if let Some(entry) = self.packages.get(token) {
-            let existing = entry
-                .as_ref()
-                .context("Cyclic or incomplete compiled faceplate dependency.")?;
-            ensure!(
-                depth + existing.depth < 8,
-                "Compiled faceplate nesting exceeds the limit."
-            );
-            return Ok(());
-        }
         let id = *self
             .ids
             .get(token)
@@ -184,15 +182,14 @@ impl<'a> Graph<'a> {
             token.len() <= 1024 && self.packages.len() < 1024,
             "Compiled faceplate count or name exceeds the limit."
         );
-        self.packages.insert(token.to_owned(), None);
         let mut capture = Capture {
             source: &self.source,
-            assets: Files::new(),
+            assets: BTreeMap::new(),
             children: Vec::new(),
             warnings: BTreeMap::new(),
             remaining: 32 * MIB,
         };
-        let definition = capture.decode(id, token)?;
+        let definition = capture.decode(id, token, bytes)?;
         let Capture {
             mut assets,
             children,
@@ -206,15 +203,15 @@ impl<'a> Graph<'a> {
             graphic_paths(&definition, &mut used);
             assets.retain(|name, _| used.contains(name.as_str()));
         }
-        let bytes = json_bytes(&definition).context("Compiled definition exceeds the limit.")?;
-        let link_budget = children
-            .iter()
-            .map(|(_, token)| 2048 + token.len() * 4)
-            .sum::<usize>();
-        self.remaining = self
-            .remaining
-            .checked_sub(link_budget + bytes.len() + assets.values().map(Vec::len).sum::<usize>())
-            .context("Combined faceplate size exceeds the limit.")?;
+        let bytes = json_bytes(&definition).context(CAPTURE_LIMIT)?;
+        let remaining = capture_balance(
+            self.remaining,
+            std::iter::once(bytes.len()).chain(assets.values().map(|bytes| bytes.len())),
+        )?;
+        let assets: Files = assets
+            .into_iter()
+            .map(|(name, data)| (name, data.to_vec()))
+            .collect();
         let hash = crate::registry::content_hash(&bytes, &assets)?;
         let (mut metadata, files) = {
             let folder = format!("faceplates/rdf-{id}/{hash}");
@@ -233,52 +230,67 @@ impl<'a> Graph<'a> {
         };
         let interfaces = parts::Interfaces::read(&definition)?;
         drop(definition);
-        let mut links = Vec::new();
-        let mut height = 0;
-        for (item, child) in children {
-            self.load(&child, depth + 1)?;
-            let child = self.packages[&child]
-                .as_ref()
-                .context("Invalid compiled child faceplate.")?;
-            interfaces.check(&item.to_string(), &child.ports)?;
-            height = height.max(child.depth + 1);
-            let data = &child.metadata;
-            links.push(json!({
-                "itemId":item.to_string(),"type":data["type"],"version":data["version"],
-                "containedType":data["containedType"],"path":data["path"],"contentHash":data["contentHash"]
-            }));
-        }
-        if !links.is_empty() {
-            metadata["children"] = Value::Array(links);
+        if !children.is_empty() {
+            metadata["children"] = Value::Array(
+                children
+                    .into_iter()
+                    .map(|(item, token)| json!({"itemId":item.to_string(),"containedType":token}))
+                    .collect(),
+            );
         }
         self.packages.insert(
             token.to_owned(),
-            Some(Package {
-                ports: interfaces.ports,
+            Package {
+                interfaces,
                 metadata,
                 files,
-                depth: height,
+                linked: false,
                 warnings,
-            }),
+            },
         );
+        self.remaining = remaining;
         Ok(())
     }
 
-    // Drain only the closure of a successfully resolved root. Failed graphs
-    // can leave decoded children in the cache, but never in the published files.
-    fn take(&mut self, token: &str, entries: &mut Vec<Package>) -> Result<()> {
-        if let Some(package) = self.packages.get_mut(token).and_then(Option::take) {
-            for child in array(&package.metadata["children"]) {
-                self.take(
-                    child["containedType"]
-                        .as_str()
-                        .context("Invalid child link.")?,
-                    entries,
-                )?;
-            }
-            entries.push(package);
+    // A decoded parent is still reviewable when a child is unavailable, but
+    // only a complete, acyclic, type-checked graph can supply reuse evidence.
+    fn validate_links<'links>(
+        &'links self,
+        token: &'links str,
+        visiting: &mut Vec<&'links str>,
+        verified: &mut HashMap<String, usize>,
+    ) -> Result<usize> {
+        check(self.source.start)?;
+        ensure!(
+            visiting.len() < 8 && !visiting.contains(&token),
+            "A nested faceplate chain is cyclic or exceeds the supported depth."
+        );
+        if let Some(&height) = verified.get(token) {
+            ensure!(
+                visiting.len() + height <= 8,
+                "A nested faceplate chain exceeds the supported depth."
+            );
+            return Ok(height);
         }
-        Ok(())
+        let package = self
+            .packages
+            .get(token)
+            .with_context(|| format!("Nested faceplate '{token}' is missing or ambiguous."))?;
+        visiting.push(token);
+        let mut height = 1;
+        for child in array(&package.metadata["children"]) {
+            let name = child["containedType"]
+                .as_str()
+                .context("Invalid child link.")?;
+            let item = child["itemId"].as_str().context("Missing child item ID.")?;
+            height = height.max(1 + self.validate_links(name, visiting, verified)?);
+            package
+                .interfaces
+                .check(item, &self.packages[name].interfaces.ports)?;
+        }
+        visiting.pop();
+        verified.insert(token.to_owned(), height);
+        Ok(height)
     }
 }
 

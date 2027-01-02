@@ -1,4 +1,5 @@
 mod editor;
+mod faceplates;
 mod outputs;
 pub mod parser;
 #[cfg(windows)]
@@ -6,8 +7,7 @@ mod startup;
 mod usage;
 mod vci;
 
-use anyhow::{Context, Result, ensure};
-use deifinu::{bundle::array, registry::Registry};
+use anyhow::Result;
 use parser::Integration;
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -73,130 +73,6 @@ fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
 
-impl Faceplates {
-    fn run(self) -> Result<bool> {
-        match self {
-            Self::Inspect {
-                registry,
-                saved,
-                types,
-                json,
-            } => {
-                let store = Registry::open_external(&registry)?;
-                let review = store.review_saved(&saved, &types)?;
-                if json {
-                    let data = json!({"status":"success","review":{"token":review.token(),"definitions":review.candidates(),"diagnostics":review.diagnostics()}});
-                    writeln!(std::io::stdout().lock(), "{data}")?;
-                } else {
-                    for entry in review.candidates() {
-                        writeln!(
-                            std::io::stdout().lock(),
-                            "{}  {}",
-                            text(&entry["containedType"]),
-                            text(&entry["contentHash"])
-                        )?;
-                    }
-                    for issue in review.diagnostics() {
-                        writeln!(std::io::stderr().lock(), "{}", text(&issue["message"]))?;
-                    }
-                    writeln!(std::io::stdout().lock(), "Review token  {}", review.token())?;
-                }
-                return Ok(!review.candidates().is_empty());
-            }
-            Self::Register {
-                registry,
-                saved,
-                types,
-                review,
-                choices,
-            } => {
-                ensure!(
-                    choices.is_empty(),
-                    "Reviewed conflict selection is unavailable in this candidate."
-                );
-                let mut store = Registry::open_external(&registry)?;
-                let current = store.review_saved(&saved, &types)?;
-                ensure!(
-                    review == current.token(),
-                    "Review token does not match the capture, type selection or registry."
-                );
-                let result = store.add_reviewed(&current)?;
-                writeln!(
-                    std::io::stdout().lock(),
-                    "Added {} definitions.",
-                    result["added"]
-                )?;
-            }
-            Self::Add { registry, capture } => {
-                let mut store = Registry::open(&registry)?;
-                let result = store.add(&capture)?;
-                writeln!(
-                    std::io::stdout().lock(),
-                    "Registry {}: {} added, {} already present, {} conflicts.",
-                    store.name(),
-                    result["added"],
-                    result["existing"],
-                    result["conflicts"]
-                )?;
-                let issues = array(&result["diagnostics"]);
-                for issue in issues {
-                    writeln!(
-                        std::io::stderr().lock(),
-                        "Error in {}: {}",
-                        text(&issue["path"]),
-                        text(&issue["message"])
-                    )?;
-                }
-                return Ok(issues.is_empty());
-            }
-            Self::List { registry, json } => {
-                let store = Registry::open(&registry)?;
-                let report = store.list();
-                if json {
-                    writeln!(std::io::stdout().lock(), "{report}")?;
-                } else {
-                    let entries = array(&report["entries"]);
-                    writeln!(
-                        std::io::stdout().lock(),
-                        "Registry {}: {} entries.",
-                        store.name(),
-                        entries.len()
-                    )?;
-                    for entry in entries {
-                        writeln!(
-                            std::io::stdout().lock(),
-                            "{}  {}",
-                            text(&entry["containedType"]),
-                            text(&entry["contentHash"])
-                        )?;
-                        for issue in array(&entry["warnings"]) {
-                            writeln!(
-                                std::io::stderr().lock(),
-                                "Warning [{}] {}: {}",
-                                text(&issue["code"]),
-                                text(&issue["path"]),
-                                text(&issue["message"])
-                            )?;
-                        }
-                    }
-                }
-            }
-            Self::Select {
-                registry,
-                contained_type,
-                content_hash,
-            } => {
-                Registry::open(&registry)?.select(&contained_type, &content_hash)?;
-                writeln!(
-                    std::io::stdout().lock(),
-                    "Selected {contained_type} at {content_hash}."
-                )?;
-            }
-        }
-        Ok(true)
-    }
-}
-
 impl Command {
     fn run(self, data_root: Option<&Path>) -> Result<u8> {
         let output_check = data_root.map_or(Ok(()), |root| self.check_outputs(root));
@@ -205,9 +81,7 @@ impl Command {
             Self::Integration(operation) => return integration(operation, output_check),
             Self::Vci(command) => command.run(output_check, data_root),
             Self::Graphics(Graphics::Probe { saved }) => vci::probe(&saved),
-            Self::Faceplates(command) => output_check
-                .and_then(|()| command.run())
-                .context("Error managing faceplate registry"),
+            Self::Faceplates(command) => command.run(output_check),
             Self::Editor(command) => command.run(output_check),
         }?;
         Ok(if success { 0 } else { 1 })

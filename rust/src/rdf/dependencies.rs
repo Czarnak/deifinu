@@ -99,35 +99,46 @@ fn definitions(doc: &Document) -> BTreeMap<&str, &Value> {
         .collect()
 }
 
-/// Fingerprint the actual transitive closure selected by capture. A child
-/// with no external resources still needs its own definition evidence.
-pub(crate) fn capture_evidence(
+#[derive(Default)]
+pub(super) struct CaptureEvidence {
+    pub(super) records: Vec<Value>,
+    pub(super) gaps: Vec<(String, String, String)>,
+}
+
+/// Requirements belong to a definition, but errors belong to each root
+/// that reaches it. Start a fresh walk for every reviewed definition.
+pub(super) fn capture_evidence(
     doc: &Document,
     system_id: u32,
     snapshot: &str,
-) -> anyhow::Result<Vec<Value>> {
+) -> anyhow::Result<CaptureEvidence> {
     let graphics = graphics_index(doc)?;
     let entries = definitions(doc);
     let mut requirements = proof::Requirements::new();
-    let mut gaps = Gaps::new();
+    let mut gaps = BTreeMap::new();
     let paths = HashSet::new();
-    let mut walker = Walker {
-        doc,
-        system_id,
-        path: "",
-        paths: &paths,
-        included: None,
-        entries: &entries,
-        requirements: &mut requirements,
-        visited: HashSet::new(),
-        gaps: &mut gaps,
-    };
-    for token in entries.keys() {
-        walker.path = token;
+    for &token in entries.keys() {
+        let mut walker = Walker {
+            doc,
+            system_id,
+            path: token,
+            paths: &paths,
+            included: None,
+            entries: &entries,
+            requirements: &mut requirements,
+            visited: HashSet::new(),
+            gaps: gaps.entry(token).or_default(),
+        };
         walker.faceplate(token, "");
     }
-    finish(gaps)?;
-    proof::capture(doc, &graphics, &entries, &requirements, snapshot)
+    Ok(proof::capture(
+        doc,
+        &graphics,
+        &entries,
+        &requirements,
+        snapshot,
+        gaps,
+    ))
 }
 
 fn validate(

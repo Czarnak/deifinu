@@ -138,7 +138,7 @@ impl Saved {
         let start = Instant::now();
         let discovery = Discovery::scan(project, software, start)?;
         let path = &discovery.selected;
-        let mut saved = read(path, true, start)?;
+        let mut saved = read(path, ReadMode::Full, start)?;
         let (catalog, manifest) = &discovery.candidates[path];
         ensure!(
             saved

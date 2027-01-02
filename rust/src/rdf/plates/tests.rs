@@ -188,10 +188,20 @@ fn corrupt_identity_flags_handler_and_cycles_block_capture_of_that_root() -> Res
         let mut bytes = original.clone();
         bytes[offset] = byte;
         saved.files.insert(OUTER.into(), bytes);
-        let mut graph = Graph::new(source(&saved));
-        assert!(graph.load("Outer_V_1_0", 0).is_err(), "offset {offset}");
-        graph.load("Outer_V_2_0", 0)?;
-        assert!(graph.packages["Outer_V_1_0"].is_none());
+        let captured = saved.capture_with_evidence(&[])?;
+        assert_eq!(captured.diagnostics.len(), 1, "offset {offset}");
+        let issue = &captured.diagnostics[0];
+        assert_eq!(issue["containedType"], "Outer_V_1_0");
+        assert_eq!(issue["severity"], 0);
+        assert_eq!(
+            issue["code"],
+            if offset == 0x127 {
+                "required-faceplate-link"
+            } else {
+                "rdf-faceplate-invalid"
+            }
+        );
+        assert_eq!(captured.evidence.len(), 2);
     }
     let mut bundle = workspace.build(&[], &[])?;
     let original = bundle.files.clone();
@@ -234,7 +244,121 @@ fn explicit_capture_includes_only_roots_and_exact_transitive_dependencies() -> R
     assert!(warnings.is_empty());
     let (absent, warnings) = saved.capture(&["Outer".into()])?;
     assert!(absent.is_empty());
-    assert_eq!(warnings[0]["code"], "rdf-faceplate-invalid");
+    assert_eq!(
+        warnings,
+        [json!({
+            "path":".",
+            "message":"The requested exact faceplate type and version are absent from this Saved compile.",
+            "code":"rdf-type-absent","containedType":"Outer","severity":0
+        })]
+    );
+    let (partial, diagnostics) = saved.capture(&["Outer_V_1_0".into(), "Outer".into()])?;
+    assert_eq!(partial, files);
+    assert_eq!(diagnostics, warnings);
+    Ok(())
+}
+
+#[test]
+fn staged_definitions_match_managed_bytes_and_capture_queue_order() -> Result<()> {
+    let path = Path::new(SAVED).canonicalize()?;
+    let saved = Saved::open(&path)?;
+    let dir = tempfile::tempdir()?;
+    let registry =
+        crate::registry::Registry::open_external(&dir.path().canonicalize()?.join("store"))?;
+    // Managed producer-rdf capture. Review binds original bytes as well as the
+    // semantic content hash, so equal deserialized JSON alone is insufficient.
+    let fixtures = [
+        (
+            "Outer_V_1_0",
+            "Outer/v1.0/Outer.json",
+            "a3c7b7820a3cd9b8d79149b84c6b6274b7f9bcdded1141d0a5880eadfe37cccf",
+        ),
+        (
+            "Inner_V_1_1",
+            "Inner/v1.1/Inner.json",
+            "9d10829e84c5e782c6fc1da63fc0c55dbe9e39daeb305338c230f1703bd4f69f",
+        ),
+        (
+            "Outer_V_2_0",
+            "Outer/v2.0/Outer.json",
+            "5d287616b6b2a614a81427f3d1d4e13cbc6db87a68e6c4be5b89d36122453edf",
+        ),
+    ];
+    for (selected, order) in [
+        (vec![], vec![0, 1, 2]),
+        (vec!["Outer_V_2_0".into()], vec![2, 1]),
+    ] {
+        let captured = saved.capture_with_evidence(&selected)?;
+        let review = registry.review_saved(&path, &selected)?;
+        assert!(captured.diagnostics.is_empty());
+        assert_eq!(review.candidates().len(), order.len());
+        assert_eq!(captured.evidence.len(), order.len());
+        for (index, position) in order.into_iter().enumerate() {
+            let (token, file, digest) = fixtures[position];
+            assert_eq!(crate::hash::sha256_hex(&captured.files[file]), digest);
+            let entry = &review.candidates()[index];
+            assert_eq!(entry["containedType"], token);
+            assert_eq!(
+                captured.evidence[index]["definitionHash"],
+                entry["contentHash"]
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn selected_parent_reports_missing_child_and_cannot_supply_dependency_evidence() -> Result<()> {
+    let mut saved = Saved::open(&Path::new(SAVED).canonicalize()?)?;
+    saved.files.remove("faceplates/faceplate_18.rdf");
+    let captured = saved.capture_with_evidence(&["Outer_V_2_0".into()])?;
+    assert_eq!(captured.definitions, ["Outer/v2.0/Outer.json"]);
+    assert!(captured.evidence.is_empty());
+    assert_eq!(
+        captured.diagnostics,
+        [
+            json!({
+                "path":"faceplate_18.rdf","message":"The faceplate identified by the Saved catalog is missing.",
+                "code":"rdf-faceplate-missing","containedType":"Inner_V_1_1","severity":0
+            }),
+            json!({
+                "path":"Outer_V_2_0","message":"Nested faceplate 'Inner_V_1_1' is missing or ambiguous.",
+                "code":"required-faceplate-link","containedType":"Outer_V_2_0","severity":0
+            })
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn capture_reports_missing_and_ambiguous_types_against_their_rdf_file() -> Result<()> {
+    let mut saved = Saved::open(&Path::new(SAVED).canonicalize()?)?;
+    saved.files.remove("faceplates/faceplate_19.rdf");
+    let (files, diagnostics) = saved.capture(&[])?;
+    assert_eq!(files.len(), 2);
+    assert_eq!(
+        diagnostics,
+        [json!({
+            "path":"faceplate_19.rdf","message":"The faceplate identified by the Saved catalog is missing.",
+            "code":"rdf-faceplate-missing","containedType":"Outer_V_2_0","severity":0
+        })]
+    );
+    saved.identity.faceplates.insert(20, "Outer_V_2_0".into());
+    let (_, diagnostics) = saved.capture(&["Outer_V_2_0".into()])?;
+    assert_eq!(diagnostics.len(), 2);
+    for (id, issue) in [19, 20].into_iter().zip(diagnostics) {
+        assert_eq!(issue["path"], format!("faceplate_{id}.rdf"));
+        assert_eq!(issue["code"], "rdf-faceplate-identity");
+    }
+    saved.identity.faceplates.clear();
+    let (_, diagnostics) = saved.capture(&[])?;
+    assert_eq!(
+        diagnostics,
+        [json!({
+            "path":".","message":"The Saved identification catalog contains no faceplates.",
+            "code":"rdf-no-faceplates","containedType":null,"severity":0
+        })]
+    );
     Ok(())
 }
 
@@ -290,11 +414,21 @@ fn source(saved: &Saved) -> Source<'_> {
 fn empty<'a, 'b>(source: &'a Source<'b>) -> Capture<'a, 'b> {
     Capture {
         source,
-        assets: Files::new(),
+        assets: BTreeMap::new(),
         children: Vec::new(),
         warnings: BTreeMap::new(),
         remaining: MIB,
     }
+}
+
+#[test]
+fn capture_output_budget_counts_actual_files_and_checks_every_graphic() -> Result<()> {
+    let remaining = capture_balance(128 * MIB, [16 * MIB; 8])?;
+    assert_eq!(remaining, 0);
+    assert!(capture_balance(remaining, [1]).is_err());
+    assert!(capture_balance(128 * MIB, [1, 16 * MIB + 1]).is_err());
+    assert!(capture_balance(128 * MIB, [16 * MIB + 1]).is_err());
+    Ok(())
 }
 
 #[test]
@@ -380,10 +514,13 @@ fn authorization_never_resolves_to_coincident_image_id() -> Result<()> {
     let auth = capture.value(&mut records[0].payload(), 26, 100)?;
     assert_eq!(auth["$type"], "ChromID");
     assert!(capture.assets.is_empty());
-    assert!(capture.warnings.contains_key("rdf-authorization"));
+    assert_eq!(
+        capture.warnings["rdf-authorization-restricted"],
+        "Compiled authorization is retained. Protected interactions are disabled offline."
+    );
     let graphic = capture.value(&mut records[0].payload(), 26, 242)?;
     assert_eq!(graphic["graphic"], "graphics/graphic_7.png");
-    assert_eq!(capture.assets["graphics/graphic_7.png"], [1, 2, 3]);
+    assert_eq!(capture.assets["graphics/graphic_7.png"], &[1, 2, 3]);
     capture.remaining = 0;
     assert!(capture.value(&mut records[0].payload(), 26, 242).is_err());
     Ok(())
