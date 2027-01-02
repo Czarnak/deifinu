@@ -123,7 +123,7 @@ pub fn probe(saved: &Path) -> Result<Probe> {
         saved.report.graphic_lists = lists["graphicLists"].as_object().map_or(0, |m| m.len());
     }
     for warning in warnings {
-        saved.report.warn("compiled-resource", warning);
+        saved.report.warn(warning.code, warning.message);
     }
     saved.stamp.verify(start, true)?;
     Ok(saved.report)
@@ -175,11 +175,19 @@ fn compile_timestamp(data: &[u8]) -> Option<String> {
 }
 
 fn read(saved: &Path, capture_faceplates: bool, start: Instant) -> Result<Saved> {
+    read_with_budget(saved, capture_faceplates, start, 128 * MIB as u64)
+}
+
+fn read_with_budget(
+    saved: &Path,
+    capture_faceplates: bool,
+    start: Instant,
+    budget: u64,
+) -> Result<Saved> {
     let saved = std::path::absolute(saved)?;
     let number = selection::device_number(&saved)?;
-    let mut capture = selection::Capture::default();
-    let inputs = selection::Inputs::capture(&saved, start, Some(&mut capture), capture_faceplates)?;
-    let files = capture.files;
+    let mut capture = selection::Capture::new(&saved, start, capture_faceplates, budget)?;
+    let mut files = capture.files(selection::Source::Device)?;
     let mut identity = identity::identify(&files[IDENTIFICATION], start)?;
     let software = files
         .get(MANIFEST)
@@ -203,7 +211,13 @@ fn read(saved: &Path, capture_faceplates: bool, start: Instant) -> Result<Saved>
         neutral_ids: HashSet::new(),
     };
     let mut images = BTreeMap::new();
-    inspect_images(&capture.images, &identity, start, &mut report, &mut images)?;
+    inspect_images(&mut capture, &identity, start, &mut report, &mut images)?;
+    // Keep the preload bounded. Bundle projection accounts for these tables
+    // after joining any matching screens against this same balance.
+    let screen_budget = capture.remaining;
+    files.extend(capture.files(selection::Source::Tables)?);
+    let list_bytes = screen_budget - capture.remaining;
+    let inputs = capture.finish()?;
     if capture_faceplates {
         filter_renderer_keys(&mut report, &mut images);
     }
@@ -213,7 +227,7 @@ fn read(saved: &Path, capture_faceplates: bool, start: Instant) -> Result<Saved>
             "The selected device may have an unsaved Context compile. Only Saved was used.",
         );
     }
-    let stamp = Stamp::new(saved.canonicalize()?, inputs);
+    let stamp = Stamp::new(saved.canonicalize()?, inputs, screen_budget, list_bytes);
     stamp.verify(start, capture_faceplates)?;
     Ok(Saved {
         stamp,
@@ -366,13 +380,17 @@ fn read_image_library(
 }
 
 fn inspect_images(
-    libraries: &[(u32, selection::ImageInput)],
+    capture: &mut selection::Capture<'_>,
     identity: &identity::Identity,
     start: Instant,
     report: &mut Probe,
     collected: &mut BTreeMap<u32, compiled::Image>,
 ) -> Result<()> {
-    let neutral_file = libraries.iter().find(|(locale, _)| *locale == 127);
+    let neutral_file = if identity.collection.is_some() {
+        capture.image(true)?
+    } else {
+        None
+    };
     let (Some((_, data)), Some(collection)) = (neutral_file, identity.collection) else {
         report.warn(
             "graphic-library-unavailable",
@@ -380,7 +398,7 @@ fn inspect_images(
         );
         return Ok(());
     };
-    let Some(library) = read_image_library(data, collection, start)? else {
+    let Some(library) = read_image_library(&data, collection, start)? else {
         report.warn("graphic-library-unavailable", UNREADABLE_GRAPHICS);
         return Ok(());
     };
@@ -432,12 +450,9 @@ fn inspect_images(
     let mut locales = HashSet::from([127]);
     let mut localized = HashSet::new();
     let mut unknown_localized_ids = false;
-    for (locale, data) in libraries {
+    while let Some((locale, data)) = capture.image(false)? {
         check(start)?;
-        if *locale == 127 {
-            continue;
-        }
-        let Some(library) = read_image_library(data, collection, start)? else {
+        let Some(library) = read_image_library(&data, collection, start)? else {
             report.warn(
                 "invalid-image-locale",
                 "A localized image library is unreadable.",
@@ -450,7 +465,7 @@ fn inspect_images(
             "Multiple image libraries use the same locale ID."
         );
         ensure!(
-            library.locale == *locale,
+            library.locale == locale,
             "An image library header does not match the file's locale ID."
         );
         localized.extend(library.entries.into_iter().map(|entry| entry.id));

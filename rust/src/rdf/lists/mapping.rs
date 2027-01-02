@@ -85,7 +85,7 @@ pub(super) fn attach(
     result: &mut Value,
     remaining: &mut usize,
     start: Instant,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<ListWarning>,
 ) -> Result<()> {
     let (field, blocked, kind) = match resources {
         Resources::Text(_) => ("textLists", "blockedTextIds", "text"),
@@ -116,11 +116,11 @@ pub(super) fn attach(
     }
     if library.unverified {
         let count = library.invalid_collections;
-        warnings.push(if count>0 {
+        warnings.push(ListWarning::resource(if count > 0 {
             format!("Skipped {count} unreadable {kind} list collections. Only qualified IDs are available.")
-        }else{
+        } else {
             format!("Some compiled {kind} list IDs could not be verified. Only qualified IDs are available.")
-        });
+        }));
     }
     let mut unavailable = 0;
     let mut ambiguous = 0;
@@ -138,7 +138,25 @@ pub(super) fn attach(
             .iter()
             .any(|(element, _)| resource(*element).is_none())
         {
-            unavailable += 1;
+            match resources {
+                Resources::Graphic(_) if identity.collection != Some(list.resources) => {
+                    warnings.push(ListWarning {
+                        code: "list-image-collection",
+                        message:
+                            "An RDF list references a graphic collection outside the Saved device."
+                                .into(),
+                    });
+                }
+                Resources::Graphic(_) => {
+                    warnings.push(ListWarning {
+                        code: "list-resource-unavailable",
+                        message: format!(
+                            "Compiled list {owner}:{id} has an unavailable entry or default."
+                        ),
+                    });
+                }
+                Resources::Text(_) => unavailable += 1,
+            }
             continue;
         }
         let mut alias = if library.unverified || ids[&id] > 1 {
@@ -193,12 +211,12 @@ pub(super) fn attach(
         );
     }
     if unavailable > 0 {
-        warnings.push(format!("Skipped {unavailable} compiled {kind} lists with duplicate IDs, unsupported records or unavailable resources."));
+        warnings.push(ListWarning::resource(format!("Skipped {unavailable} compiled {kind} lists with duplicate IDs, unsupported records or unavailable resources.")));
     }
     if ambiguous > 0 {
-        warnings.push(format!(
+        warnings.push(ListWarning::resource(format!(
             "Used numeric keys for {ambiguous} compiled {kind} lists with ambiguous names."
-        ));
+        )));
     }
     result[field] = Value::Object(definitions.into_iter().collect());
     Ok(())

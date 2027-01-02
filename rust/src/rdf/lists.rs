@@ -18,6 +18,20 @@ const METADATA: u32 = 0x00086b03;
 const MAX_ROWS: usize = 100_000;
 type Key = (u32, u32);
 
+pub(super) struct ListWarning {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl ListWarning {
+    fn resource(message: String) -> Self {
+        Self {
+            code: "compiled-resource",
+            message,
+        }
+    }
+}
+
 enum Selection {
     Value(i32),
     Range(i32, i32),
@@ -37,12 +51,45 @@ struct Library {
     invalid_collections: usize,
 }
 
+impl Library {
+    fn text_collections(&self) -> HashSet<u32> {
+        self.records
+            .values()
+            .flatten()
+            .map(|list| list.resources)
+            .collect()
+    }
+}
+
+pub(super) fn required_text_pages(
+    files: &BTreeMap<String, Vec<u8>>,
+    start: Instant,
+) -> Result<impl Fn(&str) -> Option<Key> + use<>> {
+    let mut collections = HashSet::new();
+    if let Some((_, data)) = files
+        .iter()
+        .find(|(path, _)| path.eq_ignore_ascii_case(TEXT_FILE))
+    {
+        // Leave malformed catalog reporting to project(), as for catalogs
+        // without any translation page candidates.
+        if let Ok(library) = read(data, TEXT, start) {
+            collections = library.text_collections();
+        }
+        check(start)?;
+    }
+    Ok(move |name: &str| {
+        // TryReadPageIds compares the filename prefix using ordinal casing.
+        name.strip_prefix("general/textLibrary_")?;
+        localized::page_ids(name).filter(|(collection, _)| collections.contains(collection))
+    })
+}
+
 pub(super) fn project(
     files: &BTreeMap<String, Vec<u8>>,
     identity: &identity::Identity,
     graphics: &Value,
     start: Instant,
-    warnings: &mut Vec<String>,
+    warnings: &mut Vec<ListWarning>,
 ) -> Result<Option<Value>> {
     check(start)?;
     // The Saved snapshot rejects case-insensitive duplicate paths.
@@ -60,12 +107,7 @@ pub(super) fn project(
     let mut remaining = 16 * MIB;
     if let Some(data) = text {
         let library = read(data, TEXT, start)?;
-        let collections = library
-            .records
-            .values()
-            .flatten()
-            .map(|list| list.resources)
-            .collect();
+        let collections = library.text_collections();
         let pages = localized::read(files, Some(&collections), start)?;
         mapping::attach(
             library,

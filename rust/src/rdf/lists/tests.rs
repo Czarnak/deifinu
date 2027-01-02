@@ -11,7 +11,7 @@ fn fixture() -> Result<BTreeMap<String, Vec<u8>>> {
         .collect()
 }
 
-fn run(files: &BTreeMap<String, Vec<u8>>, images: &Value) -> Result<(Value, Vec<String>)> {
+fn run(files: &BTreeMap<String, Vec<u8>>, images: &Value) -> Result<(Value, Vec<ListWarning>)> {
     let start = Instant::now();
     let identity = identity::identify(&files[IDENTIFICATION], start)?;
     let mut warnings = Vec::new();
@@ -73,6 +73,52 @@ fn saved_fixture_produces_schema_valid_named_lists() -> Result<()> {
 }
 
 #[test]
+fn missing_neutral_library_preserves_list_diagnostic_in_probe_and_bundle() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let saved = temp.path().join("I/1/Saved");
+    for (name, bytes) in fixture()? {
+        let file = saved.join(name);
+        fs::create_dir_all(file.parent().unwrap())?;
+        fs::write(file, bytes)?;
+    }
+    let message = "Compiled list 453:18 has an unavailable entry or default.";
+    let report = probe(&saved)?;
+    assert_eq!((report.text_lists, report.graphic_lists), (1, 0));
+    assert_eq!(
+        report.warning_codes,
+        ["graphic-library-unavailable", "list-resource-unavailable"]
+    );
+    assert_eq!(report.warnings[1], message);
+
+    let root = temp.path().join("workspace");
+    fs::create_dir_all(root.join("Panel/Screens"))?;
+    fs::copy(
+        "../tests/fixtures/producer-rdf/plain-screen.hmi.yml",
+        root.join("Panel/Screens/Overview.screen.hmi.yml"),
+    )?;
+    let ws = crate::vci::Workspace::read(&root)?;
+    let device = Saved::open_compiled(&saved)?;
+    let (bundle, graphics) = device.pair(&ws, ws.build(&[], &[])?, true)?;
+    assert_eq!(
+        graphics["lists"],
+        json!({"textLists":1,"graphicLists":0,"diagnostics":1})
+    );
+    let inventory: Value = serde_json::from_slice(&bundle.files["reports/inventory.json"])?;
+    let issues: Vec<_> = crate::bundle::array(&inventory["diagnostics"])
+        .iter()
+        .filter(|issue| issue["path"] == "lists/index.json")
+        .cloned()
+        .collect();
+    assert_eq!(
+        issues,
+        [json!({
+            "code":"list-resource-unavailable","path":"lists/index.json","message":message
+        })]
+    );
+    Ok(())
+}
+
+#[test]
 fn graphic_lists_require_unique_keys_and_the_exact_device_collection() -> Result<()> {
     let mut files = fixture()?;
     files.remove(TEXT_FILE);
@@ -91,9 +137,12 @@ fn graphic_lists_require_unique_keys_and_the_exact_device_collection() -> Result
         let (value, warnings) = run(&files, &images)?;
         assert_eq!(value["graphicLists"], json!({}));
         assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].code, "list-resource-unavailable");
     }
     files.get_mut(GRAPHIC_FILE).unwrap()[82] = 9; // Foreign resource collection.
-    assert_eq!(run(&files, &graphics)?.0["graphicLists"], json!({}));
+    let (value, warnings) = run(&files, &graphics)?;
+    assert_eq!(value["graphicLists"], json!({}));
+    assert_eq!(warnings[0].code, "list-image-collection");
     Ok(())
 }
 
@@ -273,7 +322,7 @@ fn failed_candidates_participate_in_name_and_id_conflicts() -> Result<()> {
             lookup.resolve(&json!("list-473-12"), false, &json!(1), "en-US"),
             Some(json!("Automatic"))
         );
-        assert!(warnings.iter().any(|w| w.contains(if shared {
+        assert!(warnings.iter().any(|w| w.message.contains(if shared {
             "ambiguous"
         } else {
             "qualified"

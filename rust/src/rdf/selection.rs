@@ -11,6 +11,7 @@ mod tests;
 
 const FILE_LIMIT: usize = 8192;
 const FINGERPRINT_LIMIT: u64 = 512 * MIB as u64;
+const READ_LIMIT: &str = "RDF input exceeds the 128 MiB cumulative read limit.";
 const CHANGED: &str =
     "The selected compile changed. Read the HMI or inspect the Saved folder again.";
 
@@ -135,10 +136,13 @@ pub(super) struct Inputs {
     saved: BTreeMap<String, FileStamp>,
 }
 
-#[derive(Default)]
-pub(super) struct Capture {
-    pub files: BTreeMap<String, Vec<u8>>,
-    pub images: Vec<(u32, ImageInput)>,
+pub(super) struct Capture<'a> {
+    root: &'a Path,
+    start: Instant,
+    fingerprint_bytes: u64,
+    pub remaining: u64,
+    inputs: Inputs,
+    pending: BTreeMap<String, Source>,
 }
 
 pub(super) enum ImageInput {
@@ -146,10 +150,12 @@ pub(super) enum ImageInput {
     OverLimit,
 }
 
-enum Source {
+#[derive(PartialEq)]
+pub(super) enum Source {
     Device,
     Image(u32),
     Tables,
+    TextPage,
     HashOnly,
 }
 
@@ -161,6 +167,10 @@ fn source(name: &str, capture_faceplates: bool) -> Source {
         return Source::HashOnly;
     }
     let lower = name.to_ascii_lowercase();
+    // Faceplate properties can reference pages independently of text lists.
+    if !capture_faceplates && lower.starts_with("general/textlibrary_") {
+        return Source::TextPage;
+    }
     let Some(number) = lower
         .strip_prefix("graphics/imagelibrary_")
         .and_then(|s| s.strip_suffix(".rdf"))
@@ -189,6 +199,7 @@ pub(super) struct ScreenReader<'a> {
     root: &'a Path,
     screens: BTreeMap<u32, (&'a str, &'a FileStamp)>,
     remaining: u64,
+    list_bytes: u64,
     start: Instant,
 }
 
@@ -198,9 +209,21 @@ impl ScreenReader<'_> {
         let Some(&(name, expected)) = self.screens.get(&id) else {
             return Ok(None);
         };
-        if expected.length > self.remaining.min(32 * MIB as u64) {
+        if expected.length > 32 * MIB as u64 {
             return Ok(None);
         }
+        // The managed reader reserves cumulative bytes before deciding
+        // whether this screen can be decoded. A failed reservation sticks.
+        if expected.length > self.remaining {
+            self.remaining = 0;
+            return Ok(None);
+        }
+        // The list buffers are already resident. A readable screen that
+        // would displace them guarantees a later list reservation failure.
+        ensure!(
+            self.remaining - expected.length >= self.list_bytes,
+            READ_LIMIT
+        );
         let mut bytes = vec![];
         let stamp = fingerprint(
             &self.root.join(name),
@@ -209,13 +232,21 @@ impl ScreenReader<'_> {
             self.start,
             Some(Retain {
                 bytes: &mut bytes,
-                limit: 32 * MIB,
+                limit: expected.length as usize,
                 optional_image: false,
             }),
         )
         .context(CHANGED)?;
         ensure!(stamp == *expected, CHANGED);
         Ok(Some(bytes))
+    }
+
+    pub(super) fn reserve_lists(&mut self) -> Result<()> {
+        self.remaining = self
+            .remaining
+            .checked_sub(self.list_bytes)
+            .context(READ_LIMIT)?;
+        Ok(())
     }
 }
 
@@ -322,10 +353,156 @@ fn fingerprint(
     })
 }
 
+impl<'a> Capture<'a> {
+    pub(super) fn new(
+        root: &'a Path,
+        start: Instant,
+        capture_faceplates: bool,
+        remaining: u64,
+    ) -> Result<Self> {
+        let names = relative_paths(root, start)?;
+        let mut fingerprint_bytes = FINGERPRINT_LIMIT;
+        let project = if let Some(project) = unique_project(root, start)? {
+            ensure!(
+                names.len() < FILE_LIMIT,
+                "The selected snapshot has too many input files."
+            );
+            let stamp = fingerprint(&project, true, &mut fingerprint_bytes, start, None)?;
+            Some((project.file_name().unwrap().to_owned(), stamp))
+        } else {
+            None
+        };
+        let mut pending = BTreeMap::new();
+        let mut seen = HashSet::new();
+        for name in names {
+            ensure!(
+                seen.insert(name.to_ascii_lowercase()),
+                "Duplicate compiled resource path {name}"
+            );
+            let kind = source(&name, capture_faceplates);
+            pending.insert(name, kind);
+        }
+        Ok(Self {
+            root,
+            start,
+            fingerprint_bytes,
+            remaining,
+            inputs: Inputs {
+                project,
+                saved: BTreeMap::new(),
+            },
+            pending,
+        })
+    }
+
+    fn read_file(&mut self, key: String, optional_image: bool) -> Result<Option<Vec<u8>>> {
+        let limit = match key.as_str() {
+            MANIFEST | MAIN => 2 * MIB,
+            STAMP => 128,
+            _ => 32 * MIB,
+        };
+        let mut bytes = vec![];
+        let retain = Retain {
+            bytes: &mut bytes,
+            limit: limit.min(self.remaining as usize),
+            optional_image,
+        };
+        let stamp = fingerprint(
+            &self.root.join(&key),
+            false,
+            &mut self.fingerprint_bytes,
+            self.start,
+            Some(retain),
+        )?;
+        let kept = stamp.length <= (limit as u64).min(self.remaining);
+        // RdfReadBudget checks file size before reserving aggregate bytes.
+        if stamp.length <= limit as u64 {
+            self.remaining = self.remaining.saturating_sub(stamp.length);
+        }
+        self.pending.remove(&key);
+        self.inputs.saved.insert(key, stamp);
+        Ok(kept.then_some(bytes))
+    }
+
+    pub(super) fn files(&mut self, group: Source) -> Result<BTreeMap<String, Vec<u8>>> {
+        let keys: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, kind)| **kind == group)
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut files = BTreeMap::new();
+        for key in keys {
+            let data = self
+                .read_file(key.clone(), false)?
+                .context("Missing required RDF data.")?;
+            files.insert(key, data);
+        }
+        if group == Source::Tables && self.pending.values().any(|kind| *kind == Source::TextPage) {
+            let select = lists::required_text_pages(&files, self.start)?;
+            let requested: Vec<_> = self
+                .pending
+                .keys()
+                .filter_map(|name| select(name).map(|ids| (name.clone(), ids)))
+                .collect();
+            let mut seen = HashSet::new();
+            for (name, ids) in requested {
+                if !seen.insert(ids) {
+                    // Keep the duplicate name for localized::read to invalidate
+                    // the collection. Only the first page consumes read bytes.
+                    files.insert(name, Vec::new());
+                    continue;
+                }
+                let bytes = self
+                    .read_file(name.clone(), false)?
+                    .context("Missing RDF text page.")?;
+                files.insert(name, bytes);
+            }
+        }
+        Ok(files)
+    }
+
+    // Only consult localized libraries after validating the neutral library.
+    // The ordered map follows ImageLibraryFiles.Discover's ordinal filename order.
+    pub(super) fn image(&mut self, neutral: bool) -> Result<Option<(u32, ImageInput)>> {
+        let next = self.pending.iter().find_map(|(name, kind)| match kind {
+            Source::Image(locale) if (*locale == 127) == neutral => Some((name.clone(), *locale)),
+            _ => None,
+        });
+        let Some((name, locale)) = next else {
+            return Ok(None);
+        };
+        let input = self
+            .read_file(name, true)?
+            .map_or(ImageInput::OverLimit, ImageInput::Bytes);
+        Ok(Some((locale, input)))
+    }
+
+    // Even unrequested screen, faceplate and image files are part of the stamp.
+    pub(super) fn finish(mut self) -> Result<Inputs> {
+        for name in self.pending.into_keys() {
+            let stamp = fingerprint(
+                &self.root.join(&name),
+                false,
+                &mut self.fingerprint_bytes,
+                self.start,
+                None,
+            )?;
+            self.inputs.saved.insert(name, stamp);
+        }
+        Ok(self.inputs)
+    }
+}
+
 impl Inputs {
-    pub(super) fn screens<'a>(&'a self, root: &'a Path, start: Instant) -> ScreenReader<'a> {
+    pub(super) fn screens<'a>(
+        &'a self,
+        root: &'a Path,
+        start: Instant,
+        remaining: u64,
+        list_bytes: u64,
+    ) -> ScreenReader<'a> {
         let mut screens = BTreeMap::new();
-        let mut remaining = 128 * MIB as u64;
         for (name, stamp) in &self.saved {
             if name.starts_with("screens/") {
                 let lower = name.to_ascii_lowercase();
@@ -337,104 +514,21 @@ impl Inputs {
                 {
                     screens.insert(id, (name.as_str(), stamp));
                 }
-            } else if matches!(source(name, false), Source::Device | Source::Image(_))
-                && stamp.length <= 32 * MIB as u64
-            {
-                // NativeRdfGraphics joins screen names before reading lists.
-                remaining = remaining.saturating_sub(stamp.length);
             }
         }
         ScreenReader {
             root,
             screens,
             remaining,
+            list_bytes,
             start,
         }
     }
 
-    pub(super) fn capture(
-        root: &Path,
-        start: Instant,
-        mut data: Option<&mut Capture>,
-        capture_faceplates: bool,
-    ) -> Result<Self> {
-        let names = relative_paths(root, start)?;
-        let mut remaining = FINGERPRINT_LIMIT;
-        let mut decode = 128 * MIB;
-        let project = if let Some(project) = unique_project(root, start)? {
-            ensure!(
-                names.len() < FILE_LIMIT,
-                "The selected snapshot has too many input files."
-            );
-            let stamp = fingerprint(&project, true, &mut remaining, start, None)?;
-            Some((project.file_name().unwrap().to_owned(), stamp))
-        } else {
-            None
-        };
-        let mut saved = BTreeMap::new();
-        let mut seen = HashSet::new();
-        // Reserve the neutral library first, then localized libraries in
-        // ordinal order, before list and faceplate data.
-        let mut sources: Vec<_> = names
-            .into_iter()
-            .map(|name| {
-                let kind = source(&name, capture_faceplates);
-                (name, kind)
-            })
-            .collect();
-        let order = |kind: &Source| match kind {
-            Source::Device => 0,
-            Source::Image(127) => 1,
-            Source::Image(_) => 2,
-            Source::Tables => 3,
-            Source::HashOnly => 4,
-        };
-        sources.sort_unstable_by(|(name, kind), (other, other_kind)| {
-            order(kind)
-                .cmp(&order(other_kind))
-                .then_with(|| name.cmp(other))
-        });
-        for (key, kind) in sources {
-            ensure!(
-                seen.insert(key.to_ascii_lowercase()),
-                "Duplicate compiled resource path {key}"
-            );
-            let limit = match key.as_str() {
-                MANIFEST | MAIN => 2 * MIB,
-                STAMP => 128,
-                _ => 32 * MIB,
-            };
-            let mut bytes = vec![];
-            let keep = data.is_some() && !matches!(kind, Source::HashOnly);
-            let retain = keep.then_some(Retain {
-                bytes: &mut bytes,
-                limit: limit.min(decode),
-                optional_image: matches!(kind, Source::Image(_)),
-            });
-            let stamp = fingerprint(&root.join(&key), false, &mut remaining, start, retain)?;
-            if keep && let Some(capture) = data.as_deref_mut() {
-                if let Source::Image(locale) = kind {
-                    let input = if stamp.length > limit.min(decode) as u64 {
-                        ImageInput::OverLimit
-                    } else {
-                        ImageInput::Bytes(bytes)
-                    };
-                    capture.images.push((locale, input));
-                } else {
-                    capture.files.insert(key.clone(), bytes);
-                }
-                // RdfReadBudget checks file size before reserving aggregate bytes.
-                if stamp.length <= limit as u64 {
-                    decode = decode.saturating_sub(stamp.length as usize);
-                }
-            }
-            saved.insert(key, stamp);
-        }
-        Ok(Self { project, saved })
-    }
-
     pub(super) fn verify(&self, root: &Path, start: Instant) -> Result<()> {
-        let current = Self::capture(root, start, None, false).context(CHANGED)?;
+        let current = Capture::new(root, start, false, 0)
+            .and_then(Capture::finish)
+            .context(CHANGED)?;
         ensure!(*self == current, CHANGED);
         Ok(())
     }

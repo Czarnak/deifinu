@@ -59,6 +59,27 @@ Screens:
     assert_eq!(doc.graphics["Pump"], "graphics/Pump.png");
     assert_eq!(doc.graphics["graphic-7"], "graphics/graphic-7.svg");
     assert_eq!(doc.graphics["graphic-11"], "graphics/graphic-11.svg");
+
+    // Both the screen and list fit separately. Reading the matching screen
+    // during the join leaves exactly one byte too few for the list.
+    let text = "general/textListLibrary.rdf";
+    let list_bytes = fs::copy(
+        Path::new("../tests/fixtures/producer-rdf/project/IM/HMI/I/1/Saved").join(text),
+        saved.join(text),
+    )?;
+    let budget = saved.join(IDENTIFICATION).metadata()?.len()
+        + saved.join(images).metadata()?.len()
+        + file.metadata()?.len()
+        + list_bytes;
+    let limited =
+        crate::rdf::read_with_budget(&saved, false, std::time::Instant::now(), budget - 1)?;
+    let error = limited.pair(&ws, ws.build(&[], &[])?, true).err().unwrap();
+    assert_eq!(
+        error.to_string(),
+        "RDF input exceeds the 128 MiB cumulative read limit."
+    );
+    fs::remove_file(saved.join(text))?;
+
     fs::write(file, b"changed")?;
     assert!(device.pair(&ws, ws.build(&[], &[])?, true).is_err());
     Ok(())

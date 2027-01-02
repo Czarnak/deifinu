@@ -16,16 +16,25 @@ pub(crate) struct Stamp {
     root: PathBuf,
     pub(crate) id: String,
     inputs: selection::Inputs,
+    screen_budget: u64,
+    list_bytes: u64,
     pub(crate) workspace: Option<crate::vci::CompiledInputs>,
     pub(super) live: Option<Box<live::Discovery>>,
 }
 
 impl Stamp {
-    pub(super) fn new(root: PathBuf, inputs: selection::Inputs) -> Self {
+    pub(super) fn new(
+        root: PathBuf,
+        inputs: selection::Inputs,
+        screen_budget: u64,
+        list_bytes: u64,
+    ) -> Self {
         Self {
             root,
             id: inputs.saved_content_id(),
             inputs,
+            screen_budget,
+            list_bytes,
             workspace: None,
             live: None,
         }
@@ -36,7 +45,8 @@ impl Stamp {
     }
 
     pub(super) fn screens(&self, start: Instant) -> selection::ScreenReader<'_> {
-        self.inputs.screens(&self.root, start)
+        self.inputs
+            .screens(&self.root, start, self.screen_budget, self.list_bytes)
     }
 
     pub(crate) fn verify(&self, start: Instant, _full: bool) -> Result<()> {
@@ -210,7 +220,9 @@ impl Saved {
             label
         };
         let screens = workspace.compiled_screens(&selected)?;
-        let export = self.graphics(&mut bundle, freshness, &screens, start)?;
+        let mut reader = self.stamp.screens(start);
+        let export = self.graphics(&mut bundle, freshness, &screens, &mut reader, start)?;
+        reader.reserve_lists()?;
         let graphics = export.index;
         let mut list_warnings = Vec::new();
         let lists = lists::project(
@@ -321,8 +333,8 @@ impl Saved {
             .as_array_mut()
             .context("Invalid inventory diagnostics")?;
         diagnostics.retain(|d| d["code"] != "resource-list-unavailable");
-        diagnostics.extend(list_warnings.iter().map(|message| {
-            json!({"code":"compiled-resource","path":"lists/index.json","message":message})
+        diagnostics.extend(list_warnings.iter().map(|warning| {
+            json!({"code":warning.code,"path":"lists/index.json","message":warning.message})
         }));
         diagnostics.extend(export.inventory_diagnostics);
         bundle.files.insert(path.into(), json_bytes(&inventory)?);

@@ -118,39 +118,100 @@ fn list_file_case_does_not_change_the_saved_content_id() -> Result<()> {
 }
 
 #[test]
-fn joining_screen_names_only_charges_identification_and_decoded_image_libraries() {
-    let files = [
-        (IDENTIFICATION, 100),
-        (MANIFEST, 50),
-        (MAIN, 60),
-        (STAMP, 20),
-        ("graphics/imageLibrary_127.rdf", 123),
-        ("graphics/imageLibrary_1033.rdf", 456),
-        ("graphics/imageLibrary_2057.rdf", 32 * MIB + 1),
-        ("graphics/imageLibrary_unused.rdf", 10),
-        ("graphics/imageLibrary_0127.rdf", 99),
-        ("graphics/graphicListLibrary.rdf", 47),
-        ("general/textListLibrary.rdf", 87),
-        ("general/textLibrary_2_1033.rdf", 101),
-        ("faceplates/faceplate_33.rdf", 48),
-        ("screens/screen_3.rdf", 15),
-    ];
-    let inputs = Inputs {
-        project: None,
-        saved: files
-            .into_iter()
-            .map(|(name, length)| {
-                let stamp = FileStamp {
-                    length: length as u64,
-                    modified: SystemTime::UNIX_EPOCH,
-                    digest: [0; 32],
-                };
-                (name.to_owned(), stamp)
-            })
-            .collect(),
-    };
-    let reader = inputs.screens(Path::new(SAVED), Instant::now());
-    assert_eq!(reader.remaining, (128 * MIB - 809) as u64);
+fn joining_screen_names_only_charges_identification_and_decoded_image_libraries() -> Result<()> {
+    let (_temp, _, saved) = project()?;
+    fs::create_dir(saved.join("graphics"))?;
+    let neutral = "graphics/imageLibrary_127.rdf";
+    fs::copy(Path::new(SAVED).join(neutral), saved.join(neutral))?;
+    fs::write(saved.join("graphics/imageLibrary_1033.rdf"), b"broken")?;
+    fs::write(saved.join("graphics/imageLibrary_unused.rdf"), b"unused")?;
+    fs::write(saved.join("graphics/imageLibrary_0127.rdf"), b"ignored")?;
+    let text = "general/textListLibrary.rdf";
+    fs::copy(Path::new(SAVED).join(text), saved.join(text))?;
+    let source = Saved::open_compiled(&saved)?;
+    let mut reader = source.snapshot().screens(Instant::now());
+    let expected = 128 * MIB as u64
+        - saved.join(IDENTIFICATION).metadata()?.len()
+        - saved.join(neutral).metadata()?.len()
+        - 6;
+    assert_eq!(reader.remaining, expected);
+    reader.reserve_lists()?;
+    assert_eq!(
+        reader.remaining,
+        expected - saved.join(text).metadata()?.len()
+    );
+    Ok(())
+}
+
+#[test]
+fn unreferenced_text_pages_are_pinned_without_depleting_the_list_budget() -> Result<()> {
+    let (_temp, _, saved) = project()?;
+    let text = "general/textListLibrary.rdf";
+    let selected = "general/textLibrary_2_1033.rdf";
+    let unused = "general/textLibrary_3_1033.rdf";
+    let invalid = "general/textLibrary_2_unused.rdf";
+    let wrong_case = "general/TEXTLIBRARY_2_1031.rdf";
+    for name in [selected, unused, invalid, wrong_case] {
+        fs::copy(Path::new(SAVED).join(selected), saved.join(name))?;
+    }
+    let identification = saved.join(IDENTIFICATION).metadata()?.len();
+    let no_lists = read_with_budget(&saved, false, Instant::now(), identification)?;
+    assert!(!no_lists.files.contains_key(selected));
+    let budget = identification
+        + fs::copy(Path::new(SAVED).join(text), saved.join(text))?
+        + saved.join(selected).metadata()?.len();
+    let source = read_with_budget(&saved, false, Instant::now(), budget)?;
+    assert!(source.files.contains_key(selected));
+    for name in [unused, invalid, wrong_case] {
+        assert!(!source.files.contains_key(name));
+    }
+    let mut reader = source.snapshot().screens(Instant::now());
+    reader.reserve_lists()?;
+    assert_eq!(reader.remaining, 0);
+    assert!(read_with_budget(&saved, false, Instant::now(), budget - 1).is_err());
+    assert!(Saved::open(&saved)?.files.contains_key(unused));
+    fs::write(saved.join(unused), b"changed")?;
+    assert!(source.snapshot().verify(Instant::now(), false).is_err());
+
+    // Alternate decimal spellings invalidate the collection without a
+    // second page read. The first page in ordinal order consumes the budget.
+    let duplicate = "general/textLibrary_02_1033.rdf";
+    fs::copy(saved.join(selected), saved.join(duplicate))?;
+    let duplicate = read_with_budget(&saved, false, Instant::now(), budget)?;
+    let pages = lists::texts(&duplicate.files, Instant::now())?;
+    assert!(pages.get(2, 42).is_none());
+    Ok(())
+}
+
+#[test]
+fn unused_locales_stay_pinned_without_reserving_bytes_for_unavailable_graphics() -> Result<()> {
+    let (_temp, _, saved) = project()?;
+    fs::create_dir(saved.join("graphics"))?;
+    let text = "general/textListLibrary.rdf";
+    fs::copy(Path::new(SAVED).join(text), saved.join(text))?;
+    for locale in 1033..1037 {
+        fs::write(
+            saved.join(format!("graphics/imageLibrary_{locale}.rdf")),
+            [0; 256],
+        )?;
+    }
+    let available =
+        saved.join(IDENTIFICATION).metadata()?.len() + saved.join(text).metadata()?.len();
+    for malformed in [false, true] {
+        if malformed {
+            fs::write(saved.join("graphics/imageLibrary_127.rdf"), b"broken")?;
+        }
+        let source = read_with_budget(&saved, false, Instant::now(), available + 6)?;
+        assert_eq!(
+            source.report().warning_codes,
+            ["graphic-library-unavailable"]
+        );
+        assert!(source.files.contains_key(text));
+        let locale = saved.join("graphics/imageLibrary_1033.rdf");
+        fs::write(locale, [u8::from(!malformed); 256])?;
+        assert!(source.snapshot().verify(Instant::now(), false).is_err());
+    }
+    Ok(())
 }
 
 #[test]
@@ -177,13 +238,24 @@ fn saved_screen_reads_check_the_pinned_input_and_share_the_decode_budget() -> Re
     fs::create_dir(saved.join("screens"))?;
     let file = saved.join("screens/screen_123.rdf");
     fs::write(&file, b"record")?;
+    fs::write(saved.join("screens/screen_124.rdf"), b"next")?;
     let source = Saved::open_compiled(&saved)?;
     let mut reader = source.snapshot().screens(Instant::now());
     assert_eq!(reader.screen_bytes(123)?.as_deref(), Some(&b"record"[..]));
     assert_eq!(reader.screen_bytes(1)?, None);
     reader.remaining = 5;
     assert_eq!(reader.screen_bytes(123)?, None);
+    assert_eq!(reader.screen_bytes(124)?, None);
     fs::write(file, b"update")?;
+    // A changed screen would fail pin verification if we read it. Reject a
+    // combined overrun before allocating or touching that screen instead.
+    let mut reader = source.snapshot().screens(Instant::now());
+    reader.remaining = 8;
+    reader.list_bytes = 3;
+    assert_eq!(
+        reader.screen_bytes(123).unwrap_err().to_string(),
+        "RDF input exceeds the 128 MiB cumulative read limit."
+    );
     let mut reader = source.snapshot().screens(Instant::now());
     assert!(reader.screen_bytes(123).is_err());
     Ok(())

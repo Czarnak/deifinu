@@ -106,7 +106,7 @@ fn read_text<'a>(mut row: catalog::Reader<'a>) -> Result<&'a str> {
     Ok(value)
 }
 
-fn page_ids(path: &str) -> Option<(u32, u32)> {
+pub(super) fn page_ids(path: &str) -> Option<(u32, u32)> {
     fn number(part: &str) -> Option<u32> {
         if !part.bytes().all(|b| b.is_ascii_digit()) {
             return None;

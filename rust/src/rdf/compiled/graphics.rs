@@ -41,6 +41,7 @@ impl Saved {
         bundle: &mut Bundle,
         freshness: &str,
         screens: &[(&str, &Value)],
+        reader: &mut super::selection::ScreenReader<'_>,
         start: Instant,
     ) -> Result<GraphicsExport> {
         let omit = self
@@ -50,7 +51,6 @@ impl Saved {
         let mut joined = if let Some(collection) = self.identity.collection
             && !omit
         {
-            let mut reader = self.stamp.screens(start);
             graphic_join::join(
                 screens,
                 &self.identity.screen,
