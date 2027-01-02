@@ -424,7 +424,7 @@ fn update_font(before: &str, edit: &Value) -> Result<String> {
     Ok(fields.join(";"))
 }
 
-fn static_path(item: &Value, path: &[&str]) -> Result<()> {
+pub(super) fn static_path(item: &Value, path: &[&str]) -> Result<()> {
     let targets = path
         .iter()
         .enumerate()

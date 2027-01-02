@@ -3,7 +3,12 @@
 //! screens and compiled resources belong to this particular project.
 use super::*;
 use crate::bundle::array;
+use crate::ordinal_path_key;
 use inventory::device;
+use std::collections::{HashMap, HashSet};
+
+#[cfg(test)]
+mod tests;
 
 fn field<'a>(item: &'a Value, key: &str) -> &'a str {
     item[key].as_str().unwrap_or_default()
@@ -41,13 +46,82 @@ fn one<T>(mut values: impl Iterator<Item = T>) -> Option<T> {
     values.next().is_none().then_some(value)
 }
 
+fn distinct(records: &Value) -> impl Iterator<Item = &Value> {
+    let mut seen = HashSet::new();
+    array(records)
+        .iter()
+        .filter(move |record| seen.insert(*record))
+}
+
+struct DeviceResources {
+    tables: Vec<Value>,
+    scripts: Vec<Value>,
+    tags: HashMap<String, Option<(usize, usize)>>,
+}
+
+impl DeviceResources {
+    fn read(
+        project: &Project,
+        screen: &Screen,
+        changes: &Changes,
+        documents: Option<&mut BTreeMap<String, Value>>,
+    ) -> Result<Self> {
+        let (tables, scripts) = project.resource_inventory(Some(screen), changes, documents)?;
+        let mut tags = HashMap::new();
+        for (table_index, table) in tables.iter().enumerate() {
+            for (index, tag) in array(&table["tags"]).iter().enumerate() {
+                // A single tag may have both a display name and an exported member path.
+                // An alias shared by different tags cannot establish a unique destination.
+                let position = (table_index, index);
+                let name = ordinal_path_key(field(tag, "name"));
+                let alias = ordinal_path_key(field(tag, "exportName"));
+                if !alias.is_empty() && alias != name {
+                    tags.entry(alias)
+                        .and_modify(|entry| *entry = None)
+                        .or_insert(Some(position));
+                }
+                tags.entry(name)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(position));
+            }
+        }
+        Ok(Self {
+            tables,
+            scripts,
+            tags,
+        })
+    }
+
+    fn find_tag(&self, name: &str) -> Option<&Value> {
+        let (table, tag) = self.tags.get(&ordinal_path_key(name)).copied().flatten()?;
+        Some(&self.tables[table]["tags"][tag])
+    }
+}
+
+fn index<'a>(project: &Project, name: &str, cache: &'a mut Option<Value>) -> Result<&'a Value> {
+    if cache.is_none() {
+        *cache = Some(project.resource_index(name)?);
+    }
+    Ok(cache.as_ref().unwrap())
+}
+
+// The registry reads definition.json from the package directory. The caller
+// must never consume a different file while checking that definition's hash.
+fn definition_path(path: &str) -> bool {
+    path.starts_with("faceplates/") && path.ends_with("/definition.json")
+}
+
 // Use the same content check for interface assignments and event
 // signatures. Either operation relies on the captured type declarations.
 fn verify_capture(root: &Path, path: &str, entry: &Value) -> Result<()> {
     let file = resolve(root, path)?;
     let dir = file.parent().context("Missing faceplate directory.")?;
+    let expected = json!({
+        "type":entry["type"], "version":entry["version"], "containedType":entry["containedType"],
+        "contentHash":field(entry, "contentHash").to_ascii_lowercase()
+    });
     ensure!(
-        crate::registry::definition_matches(dir, entry)?,
+        crate::registry::definition_matches(dir, &expected)?,
         Problem(
             "stale_faceplate",
             "The captured faceplate changed. Reopen the project.".into()
@@ -59,10 +133,10 @@ fn verify_capture(root: &Path, path: &str, entry: &Value) -> Result<()> {
 struct Catalog<'a> {
     project: &'a Project,
     screen: &'a Screen,
-    tables: Vec<Value>,
-    scripts: Vec<Value>,
-    lists: Value,
-    graphics: Value,
+    changes: &'a Changes,
+    resources: Option<DeviceResources>,
+    lists: Option<Value>,
+    graphics: Option<Value>,
     issues: Vec<Value>,
     structures: Option<Structured>,
 }
@@ -140,6 +214,29 @@ impl Project {
         result: &Value,
         changes: &Changes,
     ) -> Result<Vec<Value>> {
+        self.validate_references(screen, batch, result, changes, true)
+    }
+
+    /// The CLI leaves structured assignments to TIA Portal. The editor can
+    /// separately verify an exact, pinned structure declaration.
+    pub(crate) fn check_cli_references(
+        &self,
+        screen: &Screen,
+        batch: &Value,
+        result: &Value,
+        changes: &Changes,
+    ) -> Result<Vec<Value>> {
+        self.validate_references(screen, batch, result, changes, false)
+    }
+
+    fn validate_references(
+        &self,
+        screen: &Screen,
+        batch: &Value,
+        result: &Value,
+        changes: &Changes,
+        verify_structures: bool,
+    ) -> Result<Vec<Value>> {
         let ops = array(&batch["operations"]);
         if ops.iter().all(|op| {
             !matches!(
@@ -157,12 +254,15 @@ impl Project {
         }) {
             return Ok(vec![]);
         }
-        let mut documents = array(&result["faceplateBindings"])
-            .iter()
-            .any(|entry| entry["bindingKind"] == "structureTag")
-            .then(BTreeMap::new);
-        let (tables, scripts) =
-            self.resource_inventory(Some(screen), changes, documents.as_mut())?;
+        let mut documents = (verify_structures
+            && array(&result["faceplateBindings"])
+                .iter()
+                .any(|entry| entry["bindingKind"] == "structureTag"))
+        .then(BTreeMap::new);
+        let resources = documents
+            .as_mut()
+            .map(|docs| DeviceResources::read(self, screen, changes, Some(docs)))
+            .transpose()?;
         let structures = if let Some(documents) = documents {
             let original = self.json(&screen.view_path)?;
             let staged = changes
@@ -178,21 +278,15 @@ impl Project {
         } else {
             None
         };
-        let index = |name: &str| {
-            self.manifest()["contents"][name]
-                .as_str()
-                .map(|path| self.json(path))
-                .transpose()
-        };
         let mut catalog = Catalog {
             project: self,
             screen,
-            tables,
-            scripts,
+            changes,
+            resources,
             issues: Vec::new(),
             structures,
-            lists: index("lists")?.unwrap_or_default(),
-            graphics: index("graphics")?.unwrap_or_default(),
+            lists: None,
+            graphics: None,
         };
         for op in ops {
             let item = field(op, "item");
@@ -216,32 +310,29 @@ impl Project {
                     }
                 }
                 "setEvent" => catalog.event(item, &op["action"], &result["eventImports"])?,
-                "setItemBinding" => catalog.binding(item, property, &op["binding"]),
-                "bindTag" => catalog.tag(item, property, field(op, "tag"), false, |kind| {
-                    property != "IsAlternateState" || kind == "BOOL"
-                }),
+                "setItemBinding" => catalog.binding(item, property, &op["binding"])?,
+                "bindTag" => catalog.tag_reference(item, property, field(op, "tag"))?,
                 _ => (),
             }
         }
-        for (key, series) in [("pastedTags", false), ("seriesTags", true)] {
-            for reference in array(&result[key]) {
-                let property = reference["property"].as_str().unwrap_or("Tag");
-                catalog.tag(
-                    field(reference, "item"),
-                    property,
-                    field(reference, "tag"),
-                    series,
-                    |kind| {
-                        if series {
-                            direct(kind, property)
-                        } else {
-                            property != "IsAlternateState" || kind == "BOOL"
-                        }
-                    },
-                );
-            }
+        for reference in distinct(&result["pastedTags"]) {
+            catalog.tag_reference(
+                field(reference, "item"),
+                reference["property"].as_str().unwrap_or("Tag"),
+                field(reference, "tag"),
+            )?;
         }
-        for assignment in array(&result["faceplateBindings"]) {
+        for reference in distinct(&result["seriesTags"]) {
+            let property = reference["property"].as_str().unwrap_or("Tag");
+            catalog.tag(
+                field(reference, "item"),
+                property,
+                field(reference, "tag"),
+                true,
+                |kind| direct(kind, property),
+            )?;
+        }
+        for assignment in distinct(&result["faceplateBindings"]) {
             catalog.faceplate(assignment)?;
         }
         Ok(catalog.issues)
@@ -249,9 +340,57 @@ impl Project {
 }
 
 impl Catalog<'_> {
-    fn reject(&mut self, code: &str, item: &str, property: &str, value: &str, message: &str) {
-        self.issues.push(json!({"severity":"error","code":code,"screen":self.screen.name,"item":item,"property":property,
-            "value":value,"message":message,"suggestion":"Choose a compatible captured resource from project inspect."}));
+    fn reject(
+        &mut self,
+        code: &str,
+        item: &str,
+        property: &str,
+        value: &str,
+        message: &str,
+        suggestion: &str,
+    ) {
+        self.issues.push(json!({
+            "severity":"error", "code":code, "message":message, "screen":self.screen.name,
+            "item":item, "property":property, "value":value, "suggestion":suggestion
+        }));
+    }
+
+    fn missing_tag(&mut self, item: &str, property: &str, name: &str, exact: bool) {
+        self.reject(
+            "tag_not_found",
+            item,
+            property,
+            name,
+            if exact {
+                "The screen's device needs a unique captured match for this exact tag name."
+            } else {
+                "This tag was not captured for the screen's device."
+            },
+            "Choose a captured tag from project inspect --kind tags.",
+        );
+    }
+
+    fn resources(&mut self) -> Result<&DeviceResources> {
+        if self.resources.is_none() {
+            self.resources = Some(DeviceResources::read(
+                self.project,
+                self.screen,
+                self.changes,
+                None,
+            )?);
+        }
+        Ok(self.resources.as_ref().unwrap())
+    }
+
+    // Plain rebinding and pasted references retain a name. Only a toggle
+    // needs a particular tag declaration to verify its Boolean type.
+    fn tag_reference(&mut self, item: &str, property: &str, name: &str) -> Result<()> {
+        if property == "IsAlternateState" {
+            self.tag(item, property, name, false, |kind| kind == "BOOL")?;
+        } else if !self.resources()?.tags.contains_key(&ordinal_path_key(name)) {
+            self.missing_tag(item, property, name, false);
+        }
+        Ok(())
     }
 
     fn tag(
@@ -261,46 +400,46 @@ impl Catalog<'_> {
         name: &str,
         exact: bool,
         compatible: impl FnOnce(&str) -> bool,
-    ) {
-        let found = one(self
-            .tables
-            .iter()
-            .flat_map(|t| array(&t["tags"]))
-            .filter(|tag| {
-                ["name", "exportName"]
-                    .iter()
-                    .any(|key| field(tag, key).eq_ignore_ascii_case(name))
-            }));
-        let Some(tag) =
-            found.filter(|tag| !exact || tag["name"] == name || tag["exportName"] == name)
+    ) -> Result<()> {
+        let Some(tag) = self
+            .resources()?
+            .find_tag(name)
+            .filter(|tag| !exact || tag["name"] == name || tag["exportName"] == name)
         else {
-            return self.reject(
-                "tag_not_found",
-                item,
-                property,
-                name,
-                "Choose a unique tag on the selected screen's device.",
-            );
+            self.missing_tag(item, property, name, exact);
+            return Ok(());
         };
         let kind = field(tag, "dataType").to_ascii_uppercase();
         if !compatible(&kind) {
+            let message = match tag["dataType"].as_str() {
+                Some(kind) => format!("The captured {kind} tag is incompatible with this binding."),
+                None => "The captured tag has no type information for this binding.".to_owned(),
+            };
             self.reject(
                 "tag_type_incompatible",
                 item,
                 property,
                 name,
-                "The captured tag type is incompatible with this binding.",
+                &message,
+                "Choose a captured tag whose type matches the binding.",
             );
         }
+        Ok(())
     }
 
-    fn binding(&mut self, item: &str, property: &str, binding: &Value) {
+    fn binding(&mut self, item: &str, property: &str, binding: &Value) -> Result<()> {
         let method = field(binding, "kind");
+        let tag = field(binding, "tag");
         let mut by_value = false;
         if matches!(method, "graphicList" | "textList") {
+            if self.resources()?.find_tag(tag).is_none() {
+                self.missing_tag(item, property, tag, false);
+                return Ok(());
+            }
             let list = field(binding, "list");
             let name = list.strip_prefix("@Default.").unwrap_or(list);
-            let record = &self.lists[format!("{method}s")][name];
+            let lists = index(self.project, "lists", &mut self.lists)?;
+            let record = &lists[format!("{method}s")][name];
             let anonymous = record["id"].as_i64().is_some_and(|id| {
                 name == format!("list-{id}")
                     || record["objectId"]
@@ -308,17 +447,23 @@ impl Catalog<'_> {
                         .is_some_and(|oid| name == format!("list-{oid}-{id}"))
             });
             if anonymous || !matches!(field(record, "mode"), "value" | "bit" | "bit-number") {
-                return self.reject(
+                self.reject(
                     "list_not_found",
                     item,
                     property,
                     list,
-                    "Choose a named list of the requested kind.",
+                    if method == "graphicList" {
+                        "This graphic list was not captured for the project."
+                    } else {
+                        "This text list was not captured for the project."
+                    },
+                    "Choose a captured list from project inspect --kind lists.",
                 );
+                return Ok(());
             }
             by_value = record["mode"] == "value";
         }
-        self.tag(item, property, field(binding, "tag"), false, |kind| {
+        self.tag(item, property, tag, false, |kind| {
             let width = bits(kind);
             let real = matches!(kind, "REAL" | "LREAL");
             match method {
@@ -332,19 +477,20 @@ impl Catalog<'_> {
                 "graphicList" | "textList" => width > 0 || (real && by_value),
                 _ => false,
             }
-        });
+        })
     }
 
     fn event(&mut self, item: &str, action: &Value, aliases: &Value) -> Result<()> {
         match field(action, "kind") {
-            "changeScreen" => self.resource(item, "Screen", field(action, "screen"), false)?,
-            "setTag" => self.tag(item, "tag", field(action, "tag"), false, |_| true),
+            "changeScreen" => self.resource(item, "screen", field(action, "screen"), false)?,
+            "setTag" => self.tag(item, "tag", field(action, "tag"), false, |_| true)?,
             "script" => {
                 for import in array(&action["imports"]) {
                     let name = aliases[field(import, "alias")]
                         .as_str()
                         .unwrap_or_else(|| field(import, "module"));
                     if one(self
+                        .resources()?
                         .scripts
                         .iter()
                         .filter(|s| s["name"] == name && s["modulePath"].is_string()))
@@ -355,7 +501,8 @@ impl Catalog<'_> {
                             item,
                             "imports",
                             name,
-                            "Choose a unique global script on this device.",
+                            &format!("Choose a unique global script named '{name}' on the screen's device."),
+                            "Choose an existing resource from project inspect.",
                         );
                     }
                 }
@@ -370,11 +517,9 @@ impl Catalog<'_> {
             return Ok(());
         }
         let (kind, found) = match property {
-            "Screen" => {
+            "Screen" | "screen" => {
                 let device_name = |s: &Screen| {
-                    device(&s.source_path, "Screens")
-                        .unwrap_or_default()
-                        .to_lowercase()
+                    ordinal_path_key(device(&s.source_path, "Screens").unwrap_or_default())
                 };
                 let selected = device_name(self.screen);
                 (
@@ -390,26 +535,32 @@ impl Catalog<'_> {
             "ContainedType" => ("faceplate", self.definition(value)?.is_some()),
             "ResourceList" => {
                 let name = value.strip_prefix("@Default.").unwrap_or(value);
+                let lists = index(self.project, "lists", &mut self.lists)?;
                 (
                     "list",
                     ["graphicLists", "textLists"]
                         .iter()
-                        .any(|key| self.lists[*key].get(name).is_some()),
+                        .any(|key| lists[*key].get(name).is_some()),
                 )
             }
             "Graphic" | "AlternateGraphic" => {
                 let name = value.strip_prefix("GraphicCollection.");
-                let paths: BTreeSet<_> = array(&self.graphics["graphics"])
+                let graphics = index(self.project, "graphics", &mut self.graphics)?;
+                let paths: BTreeSet<_> = array(&graphics["graphics"])
                     .iter()
-                    .filter(|g| g["name"] == name.unwrap_or(value))
-                    .filter_map(|g| g["file"].as_str())
+                    .filter(|g| g["name"] == name.unwrap_or(value) || !typed && g["name"] == value)
+                    .map(|g| g["file"].as_str())
                     .collect();
                 (
                     "graphic",
                     if typed {
                         name.is_some()
                             && paths.len() == 1
-                            && paths.iter().all(|p| self.project.files().contains_key(*p))
+                            && paths.iter().all(|p| {
+                                p.is_some_and(|p| {
+                                    !p.is_empty() && self.project.files().contains_key(p)
+                                })
+                            })
                     } else {
                         !paths.is_empty()
                     },
@@ -418,12 +569,18 @@ impl Catalog<'_> {
             _ => return Ok(()),
         };
         if !found {
+            let message = if typed && kind == "graphic" {
+                "This graphic has no unique retained image file in the project.".to_owned()
+            } else {
+                format!("This {kind} was not captured for the project.")
+            };
             self.reject(
                 &format!("{kind}_not_found"),
                 item,
                 property,
                 value,
-                "This reference has no matching resource on the selected device.",
+                &message,
+                "Choose an existing resource from project inspect.",
             );
         }
         Ok(())
@@ -437,10 +594,10 @@ impl Catalog<'_> {
         else {
             return Ok(None);
         };
-        if !paths::is_hash(field(entry, "contentHash")) {
+        let path = field(entry, "path");
+        if !definition_path(path) || !paths::is_hash(field(entry, "contentHash")) {
             return Ok(None);
         }
-        let path = field(entry, "path");
         let doc = self.project.json(path)?;
         verify_capture(self.project.root(), path, entry)?;
         Ok((doc["compiledName"] == token).then_some(doc))
@@ -453,13 +610,25 @@ impl Catalog<'_> {
             field(assignment, "faceplateType"),
         );
         let kind = field(assignment, "bindingKind");
+        if kind == "structureTag" && self.structures.is_none() {
+            self.reject(
+                "faceplate_structure_unverified",
+                item,
+                port,
+                port,
+                "The captured definition does not establish a matching structured tag type.",
+                "Connect this structured interface in TIA Portal.",
+            );
+            return Ok(());
+        }
         let Some(doc) = self.definition(token)? else {
             self.reject(
                 "faceplate_not_found",
                 item,
                 port,
                 token,
-                "Choose a unique captured faceplate definition.",
+                "This faceplate has no unique captured definition with a matching type.",
+                "Choose a captured faceplate from project inspect --kind faceplates.",
             );
             return Ok(());
         };
@@ -472,8 +641,11 @@ impl Catalog<'_> {
                         .options(&doc, port)
                         .is_some_and(|tags| tags.iter().any(|name| name == tag))
             }) {
-                self.reject("faceplate_structure_unverified",item,port,tag,
-                    "Use a pinned placement and a unique same-device structure with exactly matching declared members.");
+                self.reject(
+                    "faceplate_structure_unverified", item, port, tag,
+                    "Use a pinned placement and a unique same-device structure with exactly matching declared members.",
+                    "Choose a compatible captured resource from project inspect.",
+                );
             }
             return Ok(());
         }
@@ -486,30 +658,28 @@ impl Catalog<'_> {
                 item,
                 port,
                 port,
-                "Choose a unique interface in the captured definition.",
+                "This interface is missing or ambiguous in the captured faceplate definition.",
+                "Choose a named interface from the captured definition.",
             );
             return Ok(());
         };
-        let declared = match (field(member, "$type"), field(member, "tagPropertyType")) {
-            ("" | "VCS20FaceplateTagProperty", "SimpleTag") | ("VCS20FaceplateTagProperty", "") => {
-                "tag"
-            }
-            ("", "") if !field(member, "localTagName").is_empty() => "tag",
-            ("" | "VCS20FaceplateProperty", "") => "simple",
+        let declared = match (member["$type"].as_str(), member["tagPropertyType"].as_str()) {
+            (None | Some("VCS20FaceplateTagProperty"), Some("SimpleTag"))
+            | (Some("VCS20FaceplateTagProperty"), None) => "tag",
+            (None, None) if !field(member, "localTagName").is_empty() => "tag",
+            (None | Some("VCS20FaceplateProperty"), None) => "simple",
             _ => "unsupported",
         };
         let data_type = ["tagType", "dataType", "typeSpecifier"]
             .iter()
             .find_map(|k| member[*k].as_str())
             .unwrap_or_default();
+        let data_type = data_type.split(',').next().unwrap().trim();
         let expected = data_type
-            .split(',')
-            .next()
-            .unwrap()
-            .trim()
-            .trim_start_matches("ChromDataType_")
+            .strip_prefix("ChromDataType_")
+            .unwrap_or(data_type)
             .to_ascii_uppercase();
-        if member.get("isArray").is_some_and(|a| a != false)
+        if !matches!(member["isArray"], Value::Null | Value::Bool(false))
             || kind != declared
             || !scalar(&expected)
             || (kind == "simple" && !field(assignment, "dataType").eq_ignore_ascii_case(&expected))
@@ -520,9 +690,10 @@ impl Catalog<'_> {
                 port,
                 port,
                 "The assignment does not match the captured interface kind or scalar type.",
+                "Use the captured interface's scalar type or connect it in TIA Portal.",
             );
         } else if let Some(tag) = assignment["tag"].as_str() {
-            self.tag(item, port, tag, false, |kind| kind == expected);
+            self.tag(item, port, tag, false, |kind| kind == expected)?;
         }
         Ok(())
     }
@@ -531,7 +702,12 @@ impl Catalog<'_> {
 impl Project {
     // Resolve only actual event targets. A caller cannot supply an event
     // declaration in a batch: it must come from the captured package.
-    pub(crate) fn faceplate_events(&self, screen: &Screen, operations: &[Value]) -> Result<Value> {
+    pub(crate) fn faceplate_events(
+        &self,
+        screen: &Screen,
+        operations: &[Value],
+        verified: &mut Vec<String>,
+    ) -> Result<Value> {
         let entries = array(&self.manifest()["contents"]["faceplates"]);
         let mut names = BTreeSet::new();
         let mut tokens = BTreeSet::new();
@@ -575,8 +751,7 @@ impl Project {
                 continue;
             };
             let path = field(entry, "path");
-            if !path.starts_with("faceplates/")
-                || !path.ends_with("/definition.json")
+            if !definition_path(path)
                 || !paths::is_hash(field(entry, "contentHash"))
                 || pins.iter().any(|(t, pin)| {
                     *t == token
@@ -599,6 +774,7 @@ impl Project {
             let definition = self.json(path)?;
             if definition["interfaceEvents"].is_array() {
                 verify_capture(self.root(), path, entry)?;
+                verified.push(path.to_owned());
                 events[token] = definition["interfaceEvents"].clone();
             }
         }

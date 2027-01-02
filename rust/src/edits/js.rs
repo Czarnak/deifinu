@@ -8,7 +8,17 @@ use std::sync::LazyLock;
 use tree_sitter::{Node, Tree};
 
 pub(super) fn parse(source: &str) -> Result<Tree> {
-    let tree = super::syntax(source, tree_sitter_javascript::LANGUAGE.into())?;
+    parse_with_diagnostic(source, |_| "Invalid source syntax".into())
+}
+
+pub(super) fn parse_with_diagnostic(
+    source: &str,
+    describe: impl FnOnce(Node<'_>) -> String,
+) -> Result<Tree> {
+    let tree = super::syntax_tree(source, tree_sitter_javascript::LANGUAGE.into())?;
+    if tree.root_node().has_error() {
+        bail!("{}", describe(tree.root_node()));
+    }
     check_shape(tree.root_node())?;
     validate_module(tree.root_node(), source)?;
     Ok(tree)
@@ -195,6 +205,25 @@ fn control(node: Node<'_>, source: &str) -> bool {
 }
 
 fn context(node: Node<'_>, source: &str) -> Result<()> {
+    let target = match node.kind() {
+        "assignment_expression" | "augmented_assignment_expression" => {
+            node.child_by_field_name("left")
+        }
+        "update_expression" => node.child_by_field_name("argument"),
+        "for_in_statement" if node.child_by_field_name("kind").is_none() => {
+            node.child_by_field_name("left")
+        }
+        _ => None,
+    };
+    if let Some(target) = target {
+        for id in pattern_ids(target) {
+            let ident = name(id, source);
+            ensure!(
+                !matches!(ident.as_str(), "eval" | "arguments"),
+                "Assigning to {ident} in strict mode"
+            );
+        }
+    }
     match node.kind() {
         "import_statement" | "export_statement" => ensure!(
             node.parent().is_some_and(|p| p.kind() == "program"),
@@ -258,9 +287,11 @@ pub(super) fn pattern_ids(pattern: Node<'_>) -> Vec<Node<'_>> {
     while let Some(node) = stack.pop() {
         match node.kind() {
             "identifier" | "shorthand_property_identifier_pattern" => names.push(node),
-            "array_pattern" | "object_pattern" | "formal_parameters" | "rest_pattern" => {
-                stack.extend(children(node))
-            }
+            "array_pattern"
+            | "object_pattern"
+            | "formal_parameters"
+            | "rest_pattern"
+            | "parenthesized_expression" => stack.extend(children(node)),
             "assignment_pattern" | "object_assignment_pattern" => {
                 stack.extend(node.child_by_field_name("left"))
             }
@@ -288,20 +319,27 @@ fn binding_scope(node: Node<'_>, var: bool) -> Option<Node<'_>> {
 }
 
 #[derive(Default)]
-struct Module {
+struct Module<'tree> {
     // Each binding records whether another var declaration can reuse it.
     declarations: HashMap<usize, HashMap<String, bool>>,
+    // Hoisted declarations must be checked against lexical bindings that can
+    // appear later in an enclosing block. Keep only the original syntax nodes.
+    vars: Vec<(Node<'tree>, Node<'tree>)>,
     exports: HashSet<String>,
     local_exports: HashSet<String>,
 }
 
-impl Module {
+impl<'tree> Module<'tree> {
     fn export(&mut self, ident: String) -> Result<()> {
         ensure!(self.exports.insert(ident), "Duplicate export");
         Ok(())
     }
 
     fn bind(&mut self, scope: Node<'_>, ident: String, var: bool) -> Result<()> {
+        ensure!(
+            !matches!(ident.as_str(), "eval" | "arguments"),
+            "Binding {ident} in strict mode"
+        );
         ensure!(binding_identifier(&ident), "Invalid JavaScript binding");
         if !var
             && scope.kind() == "statement_block"
@@ -314,14 +352,15 @@ impl Module {
                     .declarations
                     .get(&parent.id())
                     .is_some_and(|set| set.contains_key(&ident)),
-                "Duplicate declaration"
+                "Identifier '{ident}' has already been declared"
             );
         }
         let entries = self.declarations.entry(scope.id()).or_default();
         ensure!(
-            entries.insert(ident, var).is_none_or(|prior| prior && var),
-            "Duplicate declaration"
+            entries.get(&ident).is_none_or(|prior| *prior && var),
+            "Identifier '{ident}' has already been declared"
         );
+        entries.insert(ident, var);
         Ok(())
     }
 
@@ -335,6 +374,26 @@ impl Module {
         for ident in pattern_ids(pattern).into_iter().map(|n| name(n, source)) {
             if exported {
                 self.export(ident.clone())?;
+            }
+            if var {
+                for block in parents(decl).take_while(|block| *block != scope) {
+                    // The single identifier form of a catch parameter permits
+                    // a var redeclaration. Destructured catch bindings do not.
+                    if block.kind() == "catch_clause"
+                        && block
+                            .child_by_field_name("parameter")
+                            .is_some_and(|parameter| parameter.kind() == "identifier")
+                    {
+                        continue;
+                    }
+                    ensure!(
+                        !self
+                            .declarations
+                            .get(&block.id())
+                            .is_some_and(|set| set.contains_key(&ident)),
+                        "Identifier '{ident}' has already been declared"
+                    );
+                }
             }
             self.bind(scope, ident, var)?;
         }
@@ -350,7 +409,7 @@ impl Module {
         Ok(())
     }
 
-    fn inspect(&mut self, root: Node<'_>, node: Node<'_>, source: &str) -> Result<()> {
+    fn inspect(&mut self, root: Node<'tree>, node: Node<'tree>, source: &str) -> Result<()> {
         let field = |k: &str| node.child_by_field_name(k);
         match node.kind() {
             "import_clause" | "namespace_import" | "import_specifier" => {
@@ -387,19 +446,21 @@ impl Module {
             }
             "variable_declarator" => {
                 if let (Some(decl), Some(pattern)) = (node.parent(), field("name")) {
-                    self.local(decl, pattern, source, decl.kind() == "variable_declaration")?;
+                    if decl.kind() == "variable_declaration" {
+                        self.vars.push((decl, pattern));
+                    } else {
+                        self.local(decl, pattern, source, false)?;
+                    }
                 }
             }
             "for_in_statement" => {
                 if let (Some(kind), Some(left)) = (field("kind"), field("left")) {
-                    let var = kind.kind() == "var";
-                    let scope = if var {
-                        binding_scope(node, true).unwrap_or(root)
+                    if kind.kind() == "var" {
+                        self.vars.push((node, left));
                     } else {
-                        node
-                    };
-                    for ident in pattern_ids(left).into_iter().map(|n| name(n, source)) {
-                        self.bind(scope, ident, var)?;
+                        for ident in pattern_ids(left).into_iter().map(|n| name(n, source)) {
+                            self.bind(node, ident, false)?;
+                        }
                     }
                 }
             }
@@ -418,7 +479,14 @@ impl Module {
                     && k != "method_definition"
                 {
                     if k.ends_with("declaration") {
-                        self.local(node, id, source, false)?;
+                        let hoisted = node
+                            .parent()
+                            .filter(|body| body.kind() == "statement_block")
+                            .and_then(|body| body.parent())
+                            .is_some_and(|owner| {
+                                function(owner.kind()) || owner.kind() == "class_static_block"
+                            });
+                        self.local(node, id, source, hoisted)?;
                     } else {
                         ensure!(
                             binding_identifier(&name(id, source)),
@@ -442,6 +510,9 @@ fn validate_module(root: Node<'_>, source: &str) -> Result<()> {
         context(node, source)?;
         module.inspect(root, node, source)?;
     }
+    for (decl, pattern) in std::mem::take(&mut module.vars) {
+        module.local(decl, pattern, source, true)?;
+    }
     let bindings = module.declarations.get(&root.id());
     ensure!(
         module
@@ -456,6 +527,63 @@ fn validate_module(root: Node<'_>, source: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn var_declarations_conflict_with_every_enclosing_lexical_scope_in_either_order() {
+        for body in [
+            "let x=0; var x=1; return x;",
+            "var x=1; let x=0; return x;",
+            "{const x=1; if (ready) {var x;}}",
+            "{{var x;} let x;}",
+            "for (let x=0; x<2; x++) {var x;}",
+            "let x; for (var x of values) {}",
+            "try {} catch ({x}) { var x; }",
+        ] {
+            let source = format!("export function read(){{ {body} }}");
+            let error = parse(&source).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Identifier 'x' has already been declared",
+                "{source}"
+            );
+        }
+        for body in [
+            "var x; {let x;}",
+            "{let x;} var x;",
+            "let x; function inner(){var x;}",
+            "var x; if (ready) {var x;}",
+            "var x; function x() {}",
+            "try {} catch (x) { var x; }",
+            "{let x;} {var x;}",
+        ] {
+            let source = format!("export function read(){{ {body} }}");
+            assert!(valid(&source), "Rejected {source}");
+        }
+    }
+
+    #[test]
+    fn strict_assignment_checks_include_patterns_and_updates_but_allow_properties() {
+        for (target, body) in [
+            ("eval", "eval = 3;"),
+            ("eval", r"\u0065val += 1;"),
+            ("eval", "++eval;"),
+            ("arguments", "(arguments) = [];"),
+            ("arguments", "({ x: arguments } = data);"),
+            ("eval", "[eval] = data;"),
+            ("eval", "for (eval of values) {}"),
+        ] {
+            let source = format!("export function read(){{ {body} }}");
+            let error = parse(&source).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("Assigning to {target} in strict mode"),
+                "{source}"
+            );
+        }
+        assert!(valid(
+            "export function read(obj) { obj.eval = 3; arguments[0]++; obj[eval] = 4; }"
+        ));
+    }
+
     #[test]
     fn rejects_fragments_and_inconsistent_modules() {
         for src in [

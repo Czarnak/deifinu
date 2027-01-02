@@ -69,6 +69,34 @@ fn protect_tia_rows_and_reject_invalid_values_atomically() {
 }
 
 #[test]
+fn tag_table_order_follows_first_touch_even_if_the_first_action_is_a_no_op() {
+    let another = "source/Station/Runtime/HMI tags/Another.hmi.yml";
+    let edit = |value| {
+        json!({"op":"upsertInternalTags","path":TAGS,"rows":[
+            {"name":"Existing","initialValue":value}
+        ]})
+    };
+    let files = json!({TAGS:EXISTING});
+    let result = run(
+        files.clone(),
+        files,
+        json!([
+            edit("17"), {"op":"createTagTable","path":another}, edit("23")
+        ]),
+    );
+    assert_eq!(result["diagnostics"], json!([]));
+    assert_eq!(
+        result["changes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [TAGS, another]
+    );
+}
+
+#[test]
 fn draft_tags_round_trip_exact_values_and_last_row() {
     let result = run(
         json!({}),
@@ -224,6 +252,21 @@ fn rename_modules_preserves_origin_and_rolls_back_invalid_batch() {
     );
     assert_eq!(result["eventImports"], json!({"shared":"Core"}));
     assert_eq!(result["changes"].get(META), Some(&Value::Null));
+    assert_eq!(
+        result["changes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            CALLER,
+            dest,
+            "source/Station/Runtime/Scripts/Core.hmi.js",
+            META,
+            JS
+        ]
+    );
     let failed = scripts(
         source,
         caller,
@@ -232,6 +275,28 @@ fn rename_modules_preserves_origin_and_rolls_back_invalid_batch() {
     assert_eq!(failed["diagnostics"][0]["code"], "invalid_global_script");
     assert_eq!(failed["changes"], json!({}));
     assert!(failed.get("movedFrom").is_none());
+}
+
+#[test]
+fn malformed_module_parameters_name_the_unexpected_reserved_keyword() {
+    let result = run(
+        json!({}),
+        json!({}),
+        json!([{
+            "op":"createGlobalScript","directory":"source/Station/Runtime/Scripts","name":"Logger",
+            "source":"export function sample( { return 19; }"
+        }]),
+    );
+    assert_eq!(result["changes"], json!({}));
+    assert_eq!(result["diagnostics"][0]["code"], "invalid_global_script");
+    assert_eq!(
+        result["diagnostics"][0]["message"],
+        "Could not read the JavaScript module. Unexpected keyword 'return'"
+    );
+    assert_eq!(
+        result["diagnostics"][0]["path"],
+        "source/Station/Runtime/Scripts/Logger.hmi.js"
+    );
 }
 
 #[test]

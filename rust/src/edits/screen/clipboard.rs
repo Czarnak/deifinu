@@ -293,6 +293,17 @@ fn charge(bytes: &mut usize, name: &str, copy: &Value) -> Result<()> {
     Ok(())
 }
 
+fn charge_series(bytes: &mut usize, block: &str) -> Result<()> {
+    *bytes += block.len();
+    if *bytes > MAX_SOURCE {
+        return fail(
+            "series_source_too_large",
+            "The generated series would exceed the 32 MiB VCI screen file limit.",
+        );
+    }
+    Ok(())
+}
+
 impl Edit<'_> {
     pub(super) fn paste(&mut self, screen: &mut Value, items: &[Item], op: &Value) -> Result<()> {
         let layer = self.layer_mut(screen, text(&op["layer"]))?;
@@ -313,6 +324,11 @@ impl Edit<'_> {
             objects::structural_layers(text(&clip["source"]), &doc, text(&clip["screen"]))?
                 .ok_or_else(invalid)?;
         let candidates = objects::index(src, &skipped)?;
+        let original = text(&clip["source"]);
+        let syntax = original
+            .contains(['&', '!'])
+            .then(|| crate::edits::syntax(original, tree_sitter_yaml::LANGUAGE.into()))
+            .transpose()?;
         let mut occupied = items.iter().map(|i| normalized(&i.name)).collect();
         let mut seen = BTreeSet::new();
         let mut refs = References {
@@ -336,6 +352,15 @@ impl Edit<'_> {
             let names = children(source)
                 .map(|child| fresh(&mut occupied, format!("{name}_{child}")))
                 .collect::<Result<Vec<_>>>()?;
+            if let Some(tree) = &syntax {
+                yaml::clipboard_pair(
+                    tree.root_node(),
+                    &doc,
+                    text(&clip["screen"]),
+                    &located.layer,
+                    &located.name,
+                )?;
+            }
             let copy = refs.copy(self, source, &name, &names)?;
             charge(&mut bytes, &name, &copy)?;
             objects::append(layer, &name, copy)?;
@@ -348,6 +373,7 @@ impl Edit<'_> {
         items: &[Item],
         target: &Item,
         op: &Value,
+        document: &Value,
     ) -> Result<()> {
         if target.grouped() {
             return fail(
@@ -370,7 +396,10 @@ impl Edit<'_> {
         }
         let source = target.get(screen);
         let mut occupied: BTreeSet<_> = items.iter().map(|i| normalized(&i.name)).collect();
-        let mut names_left = MAX_SOURCE.saturating_sub(text(&self.input["source"]).len());
+        let Value::String(mut current) = self.output["source"].take() else {
+            return fail("invalid_screen_file", "The screen source is missing.");
+        };
+        let mut names_left = MAX_SOURCE.saturating_sub(current.len());
         let mut reserve = |s: String| -> Result<String> {
             names_left = names_left.checked_sub(s.len()).ok_or_else(|| {
                 error(
@@ -383,7 +412,6 @@ impl Edit<'_> {
         };
         let number = |key: &str| op[key].as_f64().unwrap() as i64;
         let width = number("padding") as usize;
-        let mut bytes = text(&self.input["source"]).len();
         // Validate the full range before changing coordinates or companion libraries.
         let mut plan = vec![];
         for step in 1..=number("count") {
@@ -404,6 +432,26 @@ impl Edit<'_> {
             let (dx, dy) = (offset("dx")?, offset("dy")?);
             plan.push((index, suffix, name, names, dx, dy));
         }
+        let span = yaml::item_span(
+            &current,
+            document,
+            text(&self.input["batch"]["screen"]),
+            &target.layer,
+            &target.name,
+        )?;
+        let template = &current[span.clone()];
+        let newline = if current.contains("\r\n") {
+            "\r\n"
+        } else {
+            "\n"
+        };
+        let mut bytes = current.len();
+        let mut inserted = String::new();
+        if !template.ends_with('\n') {
+            charge_series(&mut bytes, newline)?;
+            inserted.push_str(newline);
+        }
+        let original = json!({ (target.name.clone()): source });
         let mut copies = Object::new();
         for (index, suffix, name, names, dx, dy) in plan {
             refs.suffix = suffix;
@@ -411,13 +459,21 @@ impl Edit<'_> {
             if dx != 0 || dy != 0 {
                 geometry::apply(&mut copy, &json!({"op":"moveItemBy","dx":dx,"dy":dy}))?;
             }
-            charge(&mut bytes, &name, &copy)?;
+            // Patch only the renamed keys, references and geometry. A fresh
+            // serialization would lose comments, spelling and quoting.
+            let mut renamed = Value::Object(Object::from_iter([(name.clone(), copy)]));
+            let mut block = yaml::update(template, &original, &renamed)?;
+            if !block.ends_with('\n') {
+                block.push_str(newline);
+            }
+            charge_series(&mut bytes, &block)?;
+            inserted.push_str(&block);
             let mut row = json!({"index":index,"name":name,"dx":dx,"dy":dy,"tags":std::mem::take(&mut refs.preview)});
             if !names.is_empty() {
                 row["children"] = json!(names);
             }
             self.push("seriesPreview", row);
-            copies.insert(name, copy);
+            copies.insert(name.clone(), renamed[&name].take());
         }
         if let Some(unused) = array(&op["tagRules"])
             .iter()
@@ -429,6 +485,8 @@ impl Edit<'_> {
                 format!("The selected item has no binding named '{unused}'."),
             );
         }
+        current.insert_str(span.end, &inserted);
+        self.output["source"] = Value::String(current);
         let siblings = target.siblings(screen);
         for (key, value) in std::mem::take(siblings) {
             let insert = key == target.name;
@@ -472,6 +530,130 @@ mod tests {
     fn series() -> Value {
         json!({"op":"duplicateSeries","item":"Motor","count":2,"start":5,"padding":2,
           "dx":10,"dy":-1,"namePattern":"Pump{n}","tagRules":[{"from":"Running","pattern":"Active{n}"}]})
+    }
+
+    #[test]
+    fn clipboard_and_series_reject_tags_and_anchors_only_on_selected_items() {
+        let run = |source: &str, paste: bool| {
+            let request = if paste {
+                json!({"op":"pasteItems","layer":"Main","clipboard":{
+                    "screen":"Demo","source":source,"items":[{"layer":"Main","item":"Motor_Copy"}]
+                }})
+            } else {
+                json!({"op":"duplicateSeries","item":"Motor_Copy","count":1,"start":1,
+                    "padding":0,"dx":0,"dy":0,"namePattern":"Copy{n}","tagRules":[]})
+            };
+            super::super::edit(&json!({
+                "source":if paste { SOURCE } else { source },
+                "batch":{"screen":"Demo","operations":[request]}
+            }))
+            .unwrap()
+        };
+        for paste in [false, true] {
+            for value in [
+                "&note original",
+                "!!str 001",
+                "[{ Child: &note original }]",
+                "&part { A: 1 }",
+            ] {
+                let source = format!("{SOURCE}            Extra: {value}\n");
+                let result = run(&source, paste);
+                assert_eq!(result["diagnostics"][0]["code"], "unsupported_yaml_layout");
+                assert_eq!(
+                    result["diagnostics"][0]["message"],
+                    "Clipboard items cannot use YAML anchors or tags."
+                );
+                assert_eq!(result["source"], if paste { SOURCE } else { &source });
+                assert!(result.get("seriesPreview").is_none());
+            }
+            let other = SOURCE.replace("Left: 8", "Left: 8\n            Extra: &note original");
+            let source = format!("{other}            Extra: '&note original' # !!str 001\n");
+            let result = run(&source, paste);
+            assert_eq!(result["diagnostics"], json!([]));
+        }
+    }
+
+    #[test]
+    fn series_inherits_authored_tokens_and_the_latest_edited_values() {
+        let source = SOURCE
+            .replace("          Motor:", "          # Łódź\n          'Motor':")
+            .replace(
+                "Left: 8",
+                "Left: '8' # Original position\n            Top: 16",
+            )
+            .replace("Tag: Running", "Tag: 'Running' # Captured tag")
+            .replace('\n', "\r\n");
+        let result = super::super::edit(&json!({
+            "source":source,
+            "batch":{"screen":"Demo","operations":[
+                {"op":"moveItem","item":"Motor","left":9},
+                series(),
+                {"op":"moveItem","item":"Pump06","left":30}
+            ]}
+        }))
+        .unwrap();
+        assert_eq!(result["diagnostics"], json!([]));
+        let edited = source.replace("Left: '8'", "Left: '9'");
+        let start = edited.find("          # Łódź").unwrap();
+        let end = edited.find("          Motor_Copy:").unwrap();
+        let copy = |name: &str, left: i32, tag: &str| {
+            edited[start..end]
+                .replace("Motor", name)
+                .replace("Lamp:", &format!("{name}_Lamp:"))
+                .replace("Left: '9'", &format!("Left: '{left}'"))
+                .replace("Running", tag)
+                .replace("Top: 16", "Top: 15")
+        };
+        let mut expected = edited.clone();
+        expected.insert_str(
+            end,
+            &format!(
+                "{}{}",
+                copy("Pump05", 19, "Active05"),
+                copy("Pump06", 30, "Active06").replace("Top: 15", "Top: 14")
+            ),
+        );
+        assert_eq!(result["source"], expected);
+    }
+
+    #[test]
+    fn series_includes_copied_comments_and_eof_terminators_in_its_byte_limit() {
+        let original = "          Box:\r\n            ObjectType: HmiRectangle # Ω";
+        let source = format!(
+            "{}{}",
+            SOURCE.split("          Motor:").next().unwrap(),
+            original
+        );
+        let mut op = series();
+        op["item"] = json!("Box");
+        op["tagRules"] = json!([]);
+        op["dx"] = json!(0);
+        op["dy"] = json!(0);
+        let result = super::super::edit(&json!({
+            "source":source, "batch":{"screen":"Demo","operations":[op]}
+        }))
+        .unwrap();
+        assert_eq!(result["diagnostics"], json!([]));
+        let expected = format!(
+            "{source}\r\n{}\r\n{}\r\n",
+            original.replace("Box:", "Pump05:"),
+            original.replace("Box:", "Pump06:")
+        );
+        assert_eq!(result["source"], expected);
+        let mut bytes = MAX_SOURCE - (expected.len() - source.len());
+        for name in ["Pump05", "Pump06"] {
+            charge_series(
+                &mut bytes,
+                &format!("{}\r\n", original.replace("Box:", &format!("{name}:"))),
+            )
+            .unwrap();
+        }
+        charge_series(&mut bytes, "\r\n").unwrap();
+        assert_eq!(bytes, MAX_SOURCE);
+        assert_eq!(
+            diagnostic(&charge_series(&mut bytes, "Ω").unwrap_err())["code"],
+            "series_source_too_large"
+        );
     }
 
     #[test]

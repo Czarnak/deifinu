@@ -109,6 +109,10 @@ pub struct Project {
 }
 
 impl Project {
+    pub(crate) fn resolve(&self, path: &str) -> Result<PathBuf> {
+        resolve(self.root(), path)
+    }
+
     pub fn open(path: &Path) -> Result<Self> {
         let root = absolute(path)?;
         let _lock = journal::lock(&root)?;
@@ -129,6 +133,14 @@ impl Project {
         // A missing working copy is a removal. Never hand a partially
         // loaded project to an editor or publish it as a new project.
         Self::snapshot(&root, true)?.diff(selector)
+    }
+
+    pub fn check_at(path: &Path, selector: Option<&str>) -> Result<Vec<Value>> {
+        let root = absolute(path)?;
+        let _lock = journal::lock(&root)?;
+        // Check reports missing sources alongside other preflight diagnostics.
+        // A partial snapshot must never escape to an editing operation.
+        Self::snapshot(&root, true)?.check(selector)
     }
 
     fn capture(root: &Path) -> Result<Self> {

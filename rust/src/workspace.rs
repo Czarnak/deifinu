@@ -3,6 +3,8 @@
 mod geometry;
 #[cfg(test)]
 mod tests;
+mod validation;
+pub(crate) use validation::problems;
 
 use crate::{edits, projection, values::text};
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -85,41 +87,15 @@ fn plan(source: &str, screen: &str, source_path: &str) -> Result<(String, Vec<Va
     Ok((updated.to_owned(), adjustments))
 }
 
-// The checking projection can bound a known anchor even when the shape is
-// incomplete. Only check axes for which the source contains an authored size.
 fn first_problem(path: &str, document: &Value) -> Result<Option<(String, String)>> {
     let view = projection::project_for_validation(path, document)?;
-    let props = &view["root"]["properties"];
-    let width = number(&props["Width"]).unwrap_or(0.0).max(0.0);
-    let height = number(&props["Height"]).unwrap_or(0.0).max(0.0);
-    let area = workspace_bounds(Size { width, height });
-    for row in screen_footprints(&view) {
-        let Some(bounds) = Rect::read(&row.node["geometry"]) else {
-            continue;
-        };
-        if overflows(bounds, area).into_iter().any(|side| match side {
-            "left" | "right" => width > 0.0,
-            _ => height > 0.0,
-        }) {
-            let mut limits = Vec::new();
-            if width > 0.0 {
-                limits.push(format!("X -{width} to {}", 2.0 * width));
-            }
-            if height > 0.0 {
-                limits.push(format!("Y -{height} to {}", 2.0 * height));
-            }
-            let item = text(&row.node["name"]);
-            return Ok(Some((
-                item.to_owned(),
-                format!(
-                    "{} / {item} exceeds the editing workspace ({}).",
-                    row.layer,
-                    limits.join(", ")
-                ),
-            )));
-        }
-    }
-    Ok(None)
+    let (size, rows) = validation::outliers(&view);
+    Ok(rows.first().map(|row| {
+        (
+            text(&row.node["name"]).to_owned(),
+            validation::message(row, size),
+        )
+    }))
 }
 
 struct Movement {

@@ -178,12 +178,43 @@ fn destination(files: &Files, dir: &str, name: &str) -> Result<Package> {
     Ok(dest)
 }
 
+// In a destructured parameter or binding, a shorthand property is also a
+// binding identifier. A keyword is valid as a property key only with a value.
+fn syntax_diagnostic(root: tree_sitter::Node<'_>, source: &str) -> String {
+    let mut walk = root.walk();
+    let mut previous = "";
+    let mut binding = false;
+    for _ in 0..2_000_000 {
+        if walk.goto_first_child() {
+            continue;
+        }
+        let token = walk.node();
+        if !token.is_missing() && token.kind() != "comment" {
+            let word = &source[token.byte_range()];
+            if binding
+                && js::identifier(word)
+                && !js::binding_identifier(word)
+                && !matches!(word, "arguments" | "eval")
+                && !source[token.end_byte()..]
+                    .trim_start()
+                    .starts_with([':', '('])
+            {
+                return format!("Unexpected keyword '{word}'");
+            }
+            binding = word == "{" && matches!(previous, "(" | "," | "=" | "let" | "const" | "var");
+            previous = word;
+        }
+        while !walk.goto_next_sibling() {
+            if !walk.goto_parent() {
+                return "Unexpected token".into();
+            }
+        }
+    }
+    "Unexpected token".into()
+}
+
 pub(super) fn checked(source: &str, path: &str) -> Result<tree_sitter::Tree> {
-    js::parse(source).map_err(|e| {
-        let detail = match e.to_string().as_str() {
-            "Invalid source syntax" => "Unexpected token".into(),
-            _ => e.to_string(),
-        };
+    js::parse_with_diagnostic(source, |root| syntax_diagnostic(root, source)).map_err(|detail| {
         at(
             "invalid_global_script",
             format!("Could not read the JavaScript module. {detail}"),
@@ -423,15 +454,17 @@ pub(super) fn apply(original: &Files, baseline: &Value, ops: Vec<&Value>) -> Res
     for op in ops {
         result.apply_one(&mut files, &captured, op)?;
     }
+    // The bridge emits current files in insertion order, then removals in
+    // the original project order. This also determines the saved undo order.
+    for (path, text) in &files {
+        if original.get(path) != Some(text) {
+            result.changes.insert(path.clone(), text.clone());
+        }
+    }
     for key in original.keys() {
         if !files.contains_key(key) {
             result.changes.insert(key.clone(), Value::Null);
         }
     }
-    result.changes.extend(
-        files
-            .into_iter()
-            .filter(|(path, text)| original.get(path) != Some(text)),
-    );
     Ok(result)
 }

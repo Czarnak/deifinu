@@ -39,6 +39,10 @@ fn projects_support_dry_runs_stale_detection_diffs_and_undo() {
     let apply = ["edit", "apply", "Lab.deifinu", "--ops", "ops.json"];
     let inspect = ["project", "inspect", "Lab.deifinu", "--kind", "screens"];
     let preview = call(&[&apply[..], &["--dry-run"]].concat());
+    assert_eq!(
+        preview["data"],
+        json!({"dryRun":true,"sourcePath":"Screens/Overview.screen.hmi.yml"})
+    );
     assert_eq!(call(&inspect)["data"]["screens"], json!([]));
     let saved = call(&apply);
     assert_eq!(saved["changed"], preview["changed"]);
@@ -50,9 +54,18 @@ fn projects_support_dry_runs_stale_detection_diffs_and_undo() {
         json!({"screen":"Overview","expectHash":saved["hash"],"operations":[{"op":"addItem","type":"HmiRectangle","name":"Box"}]}),
     );
     let updated = call(&apply);
+    assert_eq!(
+        updated["data"],
+        json!({"dryRun":false,"requiresScreenReplacement":false})
+    );
     assert_ne!(saved["hash"], updated["hash"]);
     let stale = run(root, &apply, false);
     assert_eq!(stale["diagnostics"][0]["code"], "stale_hash");
+    assert_eq!(stale["hash"], updated["hash"]);
+    assert_eq!(stale.get("data"), Some(&Value::Null));
+    for property in ["item", "property", "screen", "value", "suggestion"] {
+        assert_eq!(stale["diagnostics"][0].get(property), Some(&Value::Null));
+    }
     let objects = call(&["project", "inspect", "Lab.deifinu", "--kind", "objects"]);
     assert_eq!(objects["data"]["objects"][0]["name"], "Box");
     call(&["check", "Lab.deifinu"]);
@@ -159,6 +172,103 @@ fn standalone_copy_and_verification_leave_the_input_untouched() {
 }
 
 #[test]
+fn standalone_errors_keep_the_input_hash_after_reading_the_complete_package() -> anyhow::Result<()>
+{
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let screen = "Test.screen.hmi.yml";
+    let ops = root.join("ops.json");
+    let edit = |path: &str, out: &str, ok| {
+        let report = run(
+            root,
+            &[
+                "edit",
+                "screen-file",
+                path,
+                "--ops",
+                "ops.json",
+                "--out",
+                out,
+            ],
+            ok,
+        );
+        assert!(report.get("data").is_none());
+        assert_eq!(report["changed"], json!([]));
+        report
+    };
+    let invalid = edit("bad.yml", "copy", false);
+    assert_eq!(invalid["diagnostics"][0]["code"], "invalid_screen_file");
+    assert_eq!(
+        invalid["diagnostics"][0]["message"],
+        "Choose a .screen.hmi.yml file exported by TIA Portal."
+    );
+    let missing = edit(screen, "copy", false);
+    assert_eq!(
+        missing["diagnostics"][0]["message"],
+        "The screen package has no primary source."
+    );
+    assert_eq!(missing.get("hash"), Some(&Value::Null));
+    fs::write(
+        root.join(screen),
+        "#Version: 2.0\nScreens:\n  Test:\n    ObjectType: HmiScreen\n    Width: 640\n    Height: 360\n",
+    )?;
+    let batch = br#"{"screen":"Test","operations":[]}"#;
+    fs::write(&ops, batch)?;
+    let original = edit(screen, "copy", true);
+    assert!(original["hash"].is_string());
+    for (bytes, out, code, message) in [
+        (
+            &b"{}"[..],
+            "unused",
+            "invalid_batch",
+            "Supply a screen name, an operations array, and optionally a 64-digit hexadecimal expectHash.",
+        ),
+        (
+            &b"{"[..],
+            "unused",
+            "invalid_json",
+            "Could not read the edit batch or the editor response as JSON.",
+        ),
+        (
+            &[0xff][..],
+            "unused",
+            "invalid_encoding",
+            "Editor inputs must be valid UTF-8.",
+        ),
+        (
+            batch,
+            "copy",
+            "file_error",
+            "Choose a new directory for the edited screen copy.",
+        ),
+        (
+            batch,
+            "absent/copy",
+            "file_error",
+            "The parent of the output directory must exist.",
+        ),
+    ] {
+        fs::write(&ops, bytes)?;
+        let failure = edit(screen, out, false);
+        assert_eq!(failure["hash"], original["hash"]);
+        assert_eq!(
+            failure["diagnostics"],
+            json!([{
+                "severity":"error", "code":code, "message":message, "screen":null, "item":null,
+                "property":null, "value":null, "suggestion":null
+            }])
+        );
+    }
+    assert!(!root.join("unused").exists());
+    assert!(!root.join("absent").exists());
+    assert_eq!(
+        fs::read(root.join("copy").join(screen))?,
+        fs::read(root.join(screen))?
+    );
+    Ok(())
+}
+
+#[test]
 fn retained_resources_are_validated_and_committed_together() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -180,7 +290,15 @@ fn retained_resources_are_validated_and_committed_together() {
     assert!(!file.exists() && !script.exists());
     fs::write(root.join("ops.json"), batch("301").to_string()).unwrap();
     let report = run(root, &apply, true);
-    assert_eq!(report["changed"].as_array().unwrap().len(), 3);
+    assert_eq!(report["data"], json!({"dryRun":false}));
+    assert_eq!(
+        report["changed"],
+        json!([
+            "source/Station/Panel/Scripts/Probe.hmi.yml",
+            "source/Station/Panel/Scripts/Probe.hmi.js",
+            path
+        ])
+    );
     let tags = run(
         root,
         &["project", "inspect", "Lab.deifinu", "--kind", "tags"],
@@ -315,6 +433,20 @@ fn captured_screen_edits_keep_existing_warnings_and_preserve_the_original_identi
     let blocked = run(root, &apply, false);
     assert_eq!(blocked["diagnostics"][0]["code"], "protected_screen");
 
+    ops(json!({"screen":"Overview","operations":[]}));
+    let noop = run(root, &apply, true);
+    assert_eq!(
+        noop["data"],
+        json!({"dryRun":false,"requiresScreenReplacement":false})
+    );
+    assert_eq!(noop["changed"], json!([]));
+    ops(
+        json!({"screen":"Overview","operations":[{"op":"createTagTable","path":"source/DemoStation/DemoPanel/HMI tags/Extra.hmi.yml"}]}),
+    );
+    let content = run(root, &[&apply[..], &["--dry-run"]].concat(), true);
+    assert_eq!(content["data"], json!({"dryRun":true}));
+    assert_eq!(content.get("hash"), Some(&Value::Null));
+
     ops(
         json!({"screen":"Overview","operations":[{"op":"moveItem","item":"Main surface","left":34,"top":10}]}),
     );
@@ -337,6 +469,81 @@ fn captured_screen_edits_keep_existing_warnings_and_preserve_the_original_identi
     );
     run(root, &["edit", "undo", "Lab.deifinu"], true);
     assert_eq!(fs::read_to_string(path).unwrap(), before.to_string());
+}
+
+#[test]
+fn check_recognizes_resource_contents_outside_standard_directories_in_editor_order()
+-> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let project = root.join("Lab.deifinu");
+    deifinu::editor::create(&project, None)?;
+    let manifest = project.join("bundle.json");
+    let mut bundle: Value = serde_json::from_slice(&fs::read(&manifest)?)?;
+    let resources = [
+        (
+            "source/Misc/A.hmi.yml",
+            "#Version: 2.0\nTagTables: { Table: { SimpleTags: [] } }\n",
+        ),
+        (
+            "source/Misc/B.hmi.yml",
+            "#Version: 2.0\nScriptModules: { B: { ScriptFile: Missing.hmi.js } }\n",
+        ),
+        ("source/Misc/B.hmi.js", "// synthetic companion"),
+    ];
+    fs::create_dir_all(project.join("source/Misc"))?;
+    for (name, data) in resources {
+        fs::write(project.join(name), data)?;
+    }
+    bundle["contents"]["resources"] = json!(resources.map(|(name, _)| name));
+    fs::write(&manifest, serde_json::to_vec(&bundle)?)?;
+    let checks = run(root, &["check", "Lab.deifinu"], false);
+    let issues = checks["diagnostics"].as_array().unwrap();
+    assert_eq!(issues.len(), 2, "{checks}");
+    assert_eq!(issues[0]["code"], "missing_script_companion");
+    assert_eq!(issues[1]["code"], "invalid_tag_table_source");
+    assert_eq!(issues[1]["item"], "Table");
+    Ok(())
+}
+
+#[test]
+fn project_check_reports_missing_sources_for_the_selected_screen() -> anyhow::Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let project = root.join("Lab.deifinu");
+    let source = "source/Screens/Test.screen.hmi.yml";
+    fs::create_dir_all(root.join("vci/Screens"))?;
+    for name in ["Test", "Other"] {
+        fs::write(
+            root.join(format!("vci/Screens/{name}.screen.hmi.yml")),
+            format!(
+                "#Version: 2.0\nScreens:\n  {name}:\n    ObjectType: HmiScreen\n    Width: 640\n    Height: 360\n"
+            ),
+        )?;
+    }
+    run(
+        root,
+        &["project", "create", "Lab.deifinu", "--from", "vci"],
+        true,
+    );
+    fs::rename(project.join(source), root.join("removed.yml"))?;
+    let check = ["check", "Lab.deifinu", "--screen", "Test"];
+    let failed = run(root, &check, false);
+    assert_eq!(
+        failed["diagnostics"],
+        json!([{
+            "severity":"error","code":"missing_source","message":format!("The source file '{source}' is missing."),
+            "screen":"Test","item":null,"property":null,"value":null,
+            "suggestion":"Restore the source from a fresh export or the original snapshot."
+        }])
+    );
+    assert_eq!(failed.get("data"), Some(&Value::Null));
+    assert_eq!(failed.get("hash"), Some(&Value::Null));
+    let all = run(root, &check[..2], false);
+    assert_eq!(all["diagnostics"][0].get("screen"), Some(&Value::Null));
+    run(root, &["check", "Lab.deifinu", "--screen", "Other"], true);
+    assert!(!project.join(source).exists());
+    Ok(())
 }
 
 #[test]

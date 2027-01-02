@@ -581,6 +581,13 @@ fn complete(inventory: Inventory, cmd: &Value, prepared: Prepared, files: &Value
             }
         };
         prepared.guard(cmd, files, &occupied, &inventory.baseline, &mut plan.guards)?;
+        if cmd["op"] == "copyScreen" {
+            plan.diagnostics
+                .extend(crate::workspace::problems(&edited, name, None));
+            if plan.diagnostics.iter().any(|d| d["severity"] == "error") {
+                return Ok(plan);
+            }
+        }
         let dir = destination(&inventory.screens, cmd, previous)?;
         let stem = if dir.is_empty() {
             name.into()
@@ -727,6 +734,23 @@ mod tests {
         assert_eq!(run(req.clone())["error"]["code"], "screen_referenced");
         req["inventory"]["drafts"] = json!([]);
         assert_eq!(run(req)["error"]["code"], "protected_screen");
+    }
+
+    #[test]
+    fn copying_checks_every_object_against_the_new_workspace() {
+        let mut req = request(json!({"op":"copyScreen","screen":"Draft","name":"Copy"}));
+        req["files"][MAIN_PATH] = json!(
+            "#Version: 2.0\nScreens:\n  Draft:\n    ObjectType: HmiScreen\n    Width: 300\n    Height: 200\n    Layers:\n      Main:\n        ObjectType: HmiLayerPart\n        Items:\n          Plate:\n            ObjectType: HmiRectangle\n            Top: 10\n            Left: 700\n            Width: 40\n            Height: 30\n"
+        );
+        let result = run(req.clone());
+        assert_eq!(
+            result["result"]["diagnostics"][0]["code"], "workspace_limit",
+            "{result}"
+        );
+        assert_eq!(result["result"]["diagnostics"][0]["screen"], "Copy");
+        assert_eq!(result["result"]["edits"], json!([]));
+        req["command"]["op"] = json!("renameScreen");
+        assert_eq!(run(req)["result"]["diagnostics"], json!([]));
     }
 
     #[test]

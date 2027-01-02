@@ -3,7 +3,7 @@
 use super::{catalogue, check::tia_name, issue};
 use crate::{
     bundle::array,
-    projection::Transform,
+    projection::Geometry,
     values::{argb, text},
 };
 use anyhow::{Result, ensure};
@@ -48,8 +48,7 @@ pub(super) fn valid_reference(property: &str, value: &str) -> bool {
 }
 
 pub(super) fn bounds(item: &Value) -> Option<(f64, f64, f64, f64)> {
-    let (_, shape) = Transform::IDENTITY.place(item, text(&item["ObjectType"]));
-    let g = shape?;
+    let g = Geometry::authored(item, text(&item["ObjectType"]))?;
     Some((g.x, g.y, g.width, g.height))
 }
 
@@ -115,11 +114,9 @@ fn read(item: &Value, key: &str) -> Result<i64> {
 }
 
 fn dynamic(item: &Value, key: &str) -> bool {
-    item["Dynamics"].as_object().is_some_and(|d| {
-        d.contains_key(key)
-            || d.values()
-                .any(|v| text(&v["Property"]).trim_start_matches('.') == key)
-    })
+    item["Dynamics"]
+        .as_object()
+        .is_some_and(|d| d.contains_key(key) || d.values().any(|v| v["Property"] == key))
 }
 
 fn require_static(item: &Value, key: &str) -> Result<()> {
@@ -201,7 +198,7 @@ fn write(item: &mut Value, key: &str, n: i64, existing: bool) -> Result<()> {
     require_static(item, key)?;
     ensure!(
         !item[key].is_array() && !item[key].is_object(),
-        invalid("Expected a scalar coordinate.", Some(key))
+        invalid(&format!("{key} is not a scalar property."), Some(key))
     );
     item[key] = json!(n);
     Ok(())
@@ -538,8 +535,19 @@ mod tests {
             json!({"ObjectType":"HmiRectangle","Dynamics":{"Visibility":{"Property":".Visible"}}});
         let edit =
             |key: &str, value: Value| json!({"op":"setTypedProperty","path":[key],"value":value});
+        // Typed operations match explicit target names exactly. A dotted
+        // property is a distinct name and must survive the scalar edit.
+        apply(&mut item, &edit("Visible", json!(false)))?;
+        assert_eq!(item["Visible"], false);
+        assert_eq!(item["Dynamics"]["Visibility"]["Property"], ".Visible");
+        item["Dynamics"]["Visibility"]["Property"] = json!("Visible");
         let err = apply(&mut item, &edit("Visible", json!(true))).unwrap_err();
         assert_eq!(diagnostic(&err)["code"], "dynamic_property");
+        assert_eq!(item["Visible"], false);
+        item["Dynamics"] = json!({"Visible":{}});
+        let err = apply(&mut item, &edit("Visible", json!(true))).unwrap_err();
+        assert_eq!(diagnostic(&err)["code"], "dynamic_property");
+        assert_eq!(item["Visible"], false);
         let err = apply(&mut item, &edit("Width", json!("5"))).unwrap_err();
         assert_eq!(diagnostic(&err)["code"], "invalid_typed_property");
         apply(&mut item, &edit("Width", json!(5)))?;

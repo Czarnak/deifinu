@@ -1,5 +1,10 @@
 //! Translate editor plans into one guarded project transaction. The engine
 //! operates on text, while the host owns paths, byte encodings and publication.
+mod content;
+mod lifecycle;
+use content::edit_content;
+use lifecycle::lifecycle;
+
 use crate::{
     bundle::{Files, array},
     editor::{Changes, Problem, Project, Screen, move_new},
@@ -27,11 +32,23 @@ const BOM: &[u8] = b"\xef\xbb\xbf";
 
 pub fn read(path: &Path) -> Result<Vec<u8>> {
     use std::io::Read;
-    let input = fs::File::open(path)?;
+    let input = match fs::File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!(
+                "Could not find file '{}'.",
+                std::path::absolute(path)?.display()
+            )
+        }
+        result => result?,
+    };
     ensure!(input.metadata()?.is_file(), "Expected a regular file");
     let mut result = Vec::new();
     input.take(32 * 1024 * 1024 + 1).read_to_end(&mut result)?;
-    ensure!(result.len() <= 32 * 1024 * 1024, "File exceeds 32 MiB");
+    ensure!(
+        result.len() <= 32 * 1024 * 1024,
+        "{} exceeds the 32 MiB editor input limit.",
+        path.file_name().unwrap_or_default().to_string_lossy()
+    );
     Ok(result)
 }
 fn decode(bytes: &[u8]) -> Result<&str> {
@@ -50,6 +67,10 @@ fn encode(old: Option<&Vec<u8>>, value: &str) -> Vec<u8> {
 #[derive(Default)]
 pub struct Plan {
     pub changes: Changes,
+    /// Publication and undo use the editor's order, independent of the path index.
+    pub order: Vec<String>,
+    /// Unchanged inputs pinned by the project snapshot, including absent files.
+    pub guards: Vec<String>,
     /// Fingerprint of the same input snapshot used to compute a screen edit.
     pub original_hash: Option<String>,
     pub hash: Option<String>,
@@ -62,14 +83,42 @@ impl Plan {
         !self.diagnostics.iter().any(|d| d["severity"] == "error")
     }
     pub fn paths(&self) -> Vec<&str> {
-        if self.changes.len() == 1 && self.changes.contains_key("bundle.json") {
-            return vec!["bundle.json"];
-        }
-        self.changes
-            .keys()
+        self.order
+            .iter()
             .filter(|p| p.starts_with("source/"))
             .map(String::as_str)
             .collect()
+    }
+    fn invalid(message: &str) -> Self {
+        Self {
+            diagnostics: vec![json!({"code":"invalid_batch","severity":"error","message":message})],
+            ..Self::default()
+        }
+    }
+
+    fn rollback(&mut self) {
+        self.changes.clear();
+        self.order.clear();
+        self.guards.clear();
+        self.hash.clone_from(&self.original_hash);
+        self.series_preview = None;
+    }
+
+    fn guard(&mut self, project: &Project, path: &str) -> Result<()> {
+        if self.changes.contains_key(path) || self.guards.iter().any(|p| p == path) {
+            return Ok(());
+        }
+        if !project.files().contains_key(path) {
+            ensure!(
+                !project.resolve(path)?.try_exists()?,
+                Problem(
+                    "project_changed",
+                    format!("{path} changed on disk. Reopen the project before saving."),
+                )
+            );
+        }
+        self.guards.push(path.to_owned());
+        Ok(())
     }
     fn check(&mut self, expected: &Value, actual: &str) -> bool {
         if !expected.is_null() && !text(expected).eq_ignore_ascii_case(actual) {
@@ -85,9 +134,15 @@ impl Plan {
             None
         };
         if before != data {
-            self.changes.insert(path.to_owned(), data);
+            if self.changes.insert(path.to_owned(), data).is_none() {
+                self.order.push(path.to_owned());
+                self.guards.retain(|p| p != path);
+            }
         } else {
-            self.changes.remove(path);
+            if self.changes.remove(path).is_some() {
+                self.order.retain(|p| p != path);
+            }
+            self.guard(project, path)?;
         }
         Ok(())
     }
@@ -239,7 +294,7 @@ fn edit(
             request["projectLanguages"] = locales.clone();
         }
         request["faceplateEvents"] =
-            project.faceplate_events(screen, array(&batch["operations"]))?;
+            project.faceplate_events(screen, array(&batch["operations"]), &mut plan.guards)?;
     }
     for (key, suffix) in PACKAGE {
         if let Some(bytes) = files.get(&format!("{stem}{suffix}")) {
@@ -262,13 +317,12 @@ fn edit(
     );
     if project.is_none() {
         if !array(&result["seriesTags"]).is_empty() {
-            plan.diagnostics.push(json!({"code":"series_tags_require_project","severity":"error","message":"Use edit apply on an editable project to check the destination tags."}));
-        }
-        if array(&result["faceplateBindings"])
+            plan.diagnostics.push(json!({"code":"series_tags_require_project","severity":"error","message":"Duplicate tag-bound items with edit apply on an editable project so the destination tags can be checked."}));
+        } else if array(&result["faceplateBindings"])
             .iter()
             .any(|v| v["bindingKind"] == "structureTag")
         {
-            plan.diagnostics.push(json!({"code":"faceplate_structure_requires_project","severity":"error","message":"Structured assignments require a captured interface and type verification."}));
+            plan.diagnostics.push(json!({"code":"faceplate_structure_requires_project","severity":"error","message":"Bind faceplate structure tags with edit apply on an editable project so the interface and tag types can be checked."}));
         }
         if !plan.success() {
             return Ok(Value::Null);
@@ -300,47 +354,123 @@ pub fn screen_stem(name: &str) -> Result<&str> {
         .context("Choose a .screen.hmi.yml file")
 }
 
-struct Package {
+/// One validated, immutable input package. A failed batch still reports the
+/// fingerprint of precisely the bytes that were read before opening the batch.
+pub struct Package {
     stem: String,
     files: Files,
     names: BTreeMap<String, String>,
 }
 
-fn package(path: &Path) -> Result<Package> {
-    let path = std::path::absolute(path)?;
-    let name = path
-        .file_name()
-        .and_then(|v| v.to_str())
-        .context("Missing file name")?;
-    let stem = screen_stem(name)?.to_owned();
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(path.parent().context("Missing screen directory")?)? {
-        let entry = entry?;
-        if !entry.file_type()?.is_dir()
-            && let Ok(name) = entry.file_name().into_string()
-        {
-            entries.push(name);
-        }
-    }
-    let names = member_names(&stem, entries.iter().map(String::as_str), None)?;
-    ensure!(
-        names.contains_key(&format!("{stem}{SUFFIX}")),
-        "Missing screen source."
-    );
-    let mut files = Files::new();
-    for (role, original) in &names {
-        let member = path.with_file_name(original);
+impl Package {
+    pub fn open(path: &Path) -> Result<Self> {
+        let path = std::path::absolute(path)?;
+        let name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .context("Missing file name")?;
+        let stem = screen_stem(name)?.to_owned();
+        let directory = path.parent().context("Missing screen directory")?;
         ensure!(
-            member.symlink_metadata()?.is_file(),
-            "Expected a regular screen file"
+            directory.is_dir(),
+            "Could not find a part of the path '{}'.",
+            directory.display()
         );
-        files.insert(role.clone(), read(&member)?);
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(directory)? {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir()
+                && let Ok(member) = entry.path().into_os_string().into_string()
+            {
+                entries.push(member);
+            }
+        }
+        let full_stem = directory.join(&stem);
+        let matches = member_names(
+            full_stem.to_str().context("Invalid screen path.")?,
+            entries.iter().map(String::as_str),
+            None,
+        )?;
+        let mut files = Files::new();
+        let mut names = BTreeMap::new();
+        for (_, suffix) in PACKAGE {
+            let key = format!("{stem}{suffix}");
+            let Some(original) = matches.get(&format!("{}{suffix}", full_stem.display())) else {
+                ensure!(
+                    suffix != SUFFIX,
+                    "The screen package has no primary source."
+                );
+                continue;
+            };
+            let member = Path::new(original);
+            let name = member
+                .file_name()
+                .and_then(|name| name.to_str())
+                .context("Invalid screen file name.")?;
+            ensure!(
+                member.symlink_metadata()?.is_file(),
+                "Expected a regular screen file"
+            );
+            let bytes = read(member)?;
+            decode(&bytes)?;
+            names.insert(key.clone(), name.to_owned());
+            files.insert(key, bytes);
+        }
+        Ok(Self { stem, files, names })
     }
-    Ok(Package { stem, files, names })
+
+    pub fn fingerprint(&self) -> Result<String> {
+        fingerprint(&self.files, &self.stem)
+    }
+
+    pub fn edit(&self, batch: &Value, output: Option<&Path>) -> Result<Plan> {
+        let mut files = self.files.clone();
+        let mut plan = Plan::default();
+        edit(&mut files, &self.stem, batch, None, &mut plan)?;
+        if plan.success() {
+            if let Some(out) = output {
+                self.write_copy(&files, out)?;
+            }
+            for (name, data) in files {
+                if self.files.get(&name) != Some(&data) {
+                    plan.changes
+                        .insert(self.names.get(&name).cloned().unwrap_or(name), Some(data));
+                }
+            }
+        }
+        Ok(plan)
+    }
+
+    fn write_copy(&self, files: &Files, out: &Path) -> Result<()> {
+        use std::io::Write;
+        let out = std::path::absolute(out)?;
+        match out.symlink_metadata() {
+            Ok(_) => anyhow::bail!("Choose a new directory for the edited screen copy."),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        let parent = out
+            .parent()
+            .context("Choose an output directory below the drive root.")?;
+        ensure!(
+            parent.is_dir(),
+            "The parent of the output directory must exist."
+        );
+        let temp = tempfile::Builder::new()
+            .prefix(".deifinu-edit-")
+            .tempdir_in(parent)?;
+        let stage = temp.path().join("edited");
+        fs::create_dir(&stage)?;
+        for (role, data) in files {
+            let name = self.names.get(role).unwrap_or(role);
+            fs::File::create_new(stage.join(name))?.write_all(data)?;
+        }
+        move_new(&stage, &out)
+    }
 }
 
 pub fn screen_files(path: &Path) -> Result<Value> {
-    let Package { stem, files, .. } = package(path)?;
+    let Package { stem, files, .. } = Package::open(path)?;
     let mut out = json!({});
     for (key, suffix) in PACKAGE {
         if let Some(file) = files.get(&format!("{stem}{suffix}")) {
@@ -351,43 +481,29 @@ pub fn screen_files(path: &Path) -> Result<Value> {
 }
 
 pub fn screen_file(path: &Path, batch: &Value, output: Option<&Path>) -> Result<Plan> {
-    let Package {
-        stem,
-        mut files,
-        names,
-    } = package(path)?;
-    let original = files.clone();
-    let mut plan = Plan::default();
-    edit(&mut files, &stem, batch, None, &mut plan)?;
-    if plan.success() {
-        if let Some(out) = output {
-            let out = std::path::absolute(out)?;
-            let temp = tempfile::tempdir_in(out.parent().context("Expected an output directory")?)?;
-            let stage = temp.path().join("edited");
-            fs::create_dir(&stage)?;
-            for (name, data) in &files {
-                fs::write(stage.join(names.get(name).unwrap_or(name)), data)?;
-            }
-            move_new(&stage, &out)?;
-        }
-        for (name, data) in files {
-            if original.get(&name) != Some(&data) {
-                plan.changes
-                    .insert(names.get(&name).cloned().unwrap_or(name), Some(data));
-            }
-        }
-    }
-    Ok(plan)
+    Package::open(path)?.edit(batch, output)
 }
 
 pub(crate) fn project_view(
     project: &Project,
     previous_path: Option<&str>,
     source: &str,
-    bytes: &[u8],
+    files: &Files,
 ) -> Result<Vec<u8>> {
-    let data = projection::parse(decode(bytes)?, &mut 2_000_000)?;
-    let mut view = projection::project(source, &data)?;
+    let paths = files
+        .keys()
+        .map(|path| {
+            path.strip_prefix("source/")
+                .context("Expected a retained project source path.")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let workspace = crate::vci::Workspace::project_inventory(paths.into_iter(), |path| {
+        files
+            .get(&format!("source/{path}"))
+            .cloned()
+            .context("Missing staged screen source.")
+    })?;
+    let mut view = projection::project(source, workspace.edited_screen(source)?)?;
     let previous = previous_path
         .map(|path| project.json(path))
         .transpose()?
@@ -441,159 +557,53 @@ pub(crate) fn project_view(
     let result = crate::wire::protocol_bytes(&view)?;
     ensure!(
         result.len() <= 16 * 1024 * 1024,
-        "Edited screen projection exceeds 16 MiB."
+        "The edited screen exceeds the 16 MiB viewer projection limit."
     );
     Ok(result)
 }
 
-fn lifecycle(project: &Project, command: &Value, expected: &Value) -> Result<Plan> {
-    let mut manifest = project.manifest().clone();
-    let mut metadata = project.json(".editor/project.json")?;
-    let screens: Vec<_> = project
-        .screens()
-        .iter()
-        .map(|s| json!({"name":s.name,"sourcePath":s.source_path,"viewPath":s.view_path}))
-        .collect();
-    let inventory = json!({
-        "screens":screens, "sources":array(&manifest["contents"]["sources"]), "resources":array(&manifest["contents"]["resources"]),
-        "drafts":array(&metadata["drafts"]), "occupied":project.files().keys().collect::<Vec<_>>(),
-        "baseline": array(&metadata["baseline"]).iter().map(|b|&b["path"]).collect::<Vec<_>>()
-    });
-    let run = |request: &Value, plan: &mut Plan| -> Result<Option<Value>> {
-        let result = edits::change_screen(request)?;
-        if let Some(error) = result.get("error") {
-            plan.diagnostics
-                .push(json!({"severity":"error","code":error["code"],"message":error["message"]}));
-            return Ok(None);
-        }
-        Ok(result.get("result").cloned())
-    };
-    let mut request = json!({"inventory":inventory,"command":command,"files":{}});
+pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
     let mut plan = Plan::default();
-    let Some(prepared) = run(&request, &mut plan)? else {
-        return Ok(plan);
-    };
-    if let Some(previous) = prepared["previous"]["sourcePath"].as_str() {
-        let hash = project.fingerprint(project.screen(previous)?)?;
-        plan.hash = Some(hash.clone());
-        if !plan.check(expected, &hash) {
-            return Ok(plan);
-        }
-    } else {
-        ensure!(
-            expected.is_null(),
-            "Cannot specify expectHash for a new screen"
-        );
-    }
-    for path in array(&prepared["packageFiles"])
-        .iter()
-        .map(|v| &v["path"])
-        .chain(array(&prepared["references"]))
-    {
-        let path = text(path);
-        request["files"][path] = json!(decode(&project.read(path)?)?);
-    }
-    request["prepared"] = prepared;
-    let Some(result) = run(&request, &mut plan)? else {
-        return Ok(plan);
-    };
-    plan.source_path = result["sourcePath"].as_str().map(str::to_owned);
-    plan.diagnostics = array(&result["diagnostics"]).to_vec();
-    if !plan.success() || array(&result["edits"]).is_empty() {
-        return Ok(plan);
-    }
-    let mut files = Files::new();
-    for change in array(&result["edits"]) {
-        let key = text(&change["path"]);
-        let copy = change["copyFrom"]
-            .as_str()
-            .map(|s| project.read(s))
-            .transpose()?;
-        let data = if let Some(value) = change["text"].as_str() {
-            Some(encode(copy.as_ref(), value))
-        } else {
-            copy
-        };
-        if let Some(bytes) = &data {
-            files.insert(key.to_owned(), bytes.clone());
-        }
-        plan.stage(project, key, data)?;
-    }
-    if let Some(source) = result["sourcePath"].as_str() {
-        let main = format!("source/{source}");
-        let bytes = files.get(&main).context("No draft source")?;
-        plan.stage(
-            project,
-            text(&result["viewPath"]),
-            Some(project_view(
-                project,
-                request["prepared"]["previous"]["viewPath"].as_str(),
-                source,
-                bytes,
-            )?),
-        )?;
-        plan.hash = Some(fingerprint(
-            &files,
-            main.strip_suffix(SUFFIX).context("Invalid screen path.")?,
-        )?);
-    } else {
-        plan.stage(
-            project,
-            text(&request["prepared"]["previous"]["viewPath"]),
-            None,
-        )?;
-        plan.hash = None;
-    }
-    manifest["contents"]["screens"] = result["views"].clone();
-    manifest["contents"]["sources"] = result["sources"].clone();
-    metadata["version"] = json!(2);
-    metadata["drafts"] = result["drafts"].clone();
-    plan.stage(
-        project,
-        "bundle.json",
-        Some(serde_json::to_vec_pretty(&manifest)?),
-    )?;
-    plan.stage(
-        project,
-        ".editor/project.json",
-        Some(serde_json::to_vec_pretty(&metadata)?),
-    )?;
+    plan_batch(project, batch, false, &mut plan)?;
     Ok(plan)
 }
 
-pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
+#[derive(Debug)]
+pub struct PlanFailure {
+    pub error: anyhow::Error,
+    pub original_hash: Option<String>,
+}
+
+/// Keep the public CLI's reference checks within the managed editor contract.
+pub fn apply_cli(project: &Project, batch: &Value) -> Result<Plan, PlanFailure> {
+    let mut plan = Plan::default();
+    match plan_batch(project, batch, true, &mut plan) {
+        Ok(()) => Ok(plan),
+        // Once the package has been read, keep its original fingerprint even
+        // when a later stage fails. Never reread files to reconstruct it.
+        Err(error) => Err(PlanFailure {
+            error,
+            original_hash: plan.original_hash,
+        }),
+    }
+}
+
+fn plan_batch(project: &Project, batch: &Value, cli: bool, plan: &mut Plan) -> Result<()> {
     let operations = batch["operations"]
         .as_array()
         .context("Expected an operations array")?;
-    if let [command] = &operations[..]
-        && command["op"] == "setProjectName"
-    {
-        ensure!(
-            batch["screen"].is_null() && batch["expectHash"].is_null(),
-            "Edit the project name separately from screen changes."
-        );
-        let name = text(&command["name"]).trim();
-        ensure!(
-            !name.is_empty() && !name.chars().any(char::is_control),
-            "Enter a project name on one line."
-        );
-        let mut plan = Plan::default();
-        if project.name() != name {
-            let mut manifest = project.manifest().clone();
-            manifest["name"] = json!(name);
-            let mut bytes = serde_json::to_vec_pretty(&manifest)?;
-            bytes.push(b'\n');
-            plan.stage(project, "bundle.json", Some(bytes))?;
-        }
-        return Ok(plan);
-    }
-    if let [command] = &operations[..]
-        && matches!(
+    if let Some(command) = operations.iter().find(|command| {
+        matches!(
             text(&command["op"]),
             "createScreen" | "copyScreen" | "deleteScreen" | "renameScreen"
         )
-    {
-        return lifecycle(project, command, &batch["expectHash"]);
+    }) {
+        if operations.len() != 1 {
+            *plan = Plan::invalid("Create, copy, rename or delete one screen in its own batch.");
+            return Ok(());
+        }
+        *plan = lifecycle(project, command, &batch["expectHash"])?;
+        return Ok(());
     }
     let (content, screen_ops): (Vec<_>, Vec<_>) = operations.iter().partition(|op| {
         matches!(
@@ -610,39 +620,48 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
         )
     });
     let mut manifest = project.manifest().clone();
-    let mut plan = Plan::default();
     let mut checks = json!({});
     let target = if !screen_ops.is_empty() || content.is_empty() {
+        if text(&batch["screen"]).trim().is_empty() {
+            *plan = Plan::invalid("Supply a screen name for the object edit batch.");
+            return Ok(());
+        }
         Some(project.screen(text(&batch["screen"]))?)
     } else {
+        if !batch["expectHash"].is_null() {
+            *plan = Plan::invalid("ExpectHash requires a screen batch.");
+            return Ok(());
+        }
         None
     };
     if let Some(screen) = target {
+        plan.guard(project, ".editor/project.json")?;
         let source = &screen.source_path;
         let (stem, mut files) = project.package_files(screen, &Changes::new())?;
         let request =
             json!({"screen":screen.name,"operations":screen_ops,"expectHash":batch["expectHash"]});
-        checks = edit(
-            &mut files,
-            &stem,
-            &request,
-            Some((project, screen)),
-            &mut plan,
-        )?;
+        checks = edit(&mut files, &stem, &request, Some((project, screen)), plan)?;
         if !plan.success() {
-            return Ok(plan);
+            return Ok(());
         }
         if array(&manifest["languages"]).is_empty()
             && !array(&checks["localizedLanguages"]).is_empty()
         {
             manifest["languages"] = checks["localizedLanguages"].clone();
         }
-        for (name, data) in &files {
+        // The editor writes event changes before fonts. Fingerprints use the
+        // fixed package order instead, even when both companions are new.
+        for (_, suffix) in [PACKAGE[0], PACKAGE[1], PACKAGE[3], PACKAGE[2], PACKAGE[4]] {
+            let name = format!("{stem}{suffix}");
             let path = project
                 .sources()
                 .iter()
-                .find(|p| same_path(p, name))
-                .unwrap_or(name);
+                .find(|p| same_path(p, &name))
+                .unwrap_or(&name);
+            let Some(data) = files.get(&name) else {
+                plan.guard(project, path)?;
+                continue;
+            };
             if !project.sources().contains(path) {
                 ensure!(
                     !project
@@ -666,15 +685,10 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
                     project,
                     Some(&screen.view_path),
                     source,
-                    &files[&format!("{stem}{SUFFIX}")],
+                    &files,
                 )?),
             )?;
         }
-    } else {
-        ensure!(
-            batch["expectHash"].is_null(),
-            "expectHash requires a screen batch"
-        );
     }
     if !content.is_empty() {
         let event_path = target
@@ -688,136 +702,74 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
                     .unwrap_or(path))
             })
             .transpose()?;
-        checks["eventImports"] =
-            edit_content(project, &content, &mut manifest, &mut plan, event_path)?;
+        checks["eventImports"] = edit_content(project, &content, &mut manifest, plan, event_path)?;
         if !plan.success() {
-            return Ok(plan);
+            plan.rollback();
+            return Ok(());
         }
     }
     if manifest != *project.manifest() {
-        plan.stage(
-            project,
-            "bundle.json",
-            Some(serde_json::to_vec_pretty(&manifest)?),
-        )?;
+        // The managed editor writes resources with its Web serializer and
+        // ordinary screen changes with the relaxed worker serializer.
+        let bytes =
+            if manifest["contents"]["resources"] != project.manifest()["contents"]["resources"] {
+                crate::wire::bytes(&manifest)?
+            } else {
+                crate::wire::protocol_bytes(&manifest)?
+            };
+        plan.stage(project, "bundle.json", Some(bytes))?;
+    } else {
+        plan.guard(project, "bundle.json")?;
     }
     if let Some(screen) = target {
+        let references = if cli {
+            Project::check_cli_references
+        } else {
+            Project::check_references
+        };
         plan.diagnostics
-            .extend(project.check_references(screen, batch, &checks, &plan.changes)?);
+            .extend(references(project, screen, batch, &checks, &plan.changes)?);
         if !plan.success() {
-            plan.changes.clear();
-            plan.hash = Some(project.fingerprint(screen)?);
+            plan.rollback();
         } else if !content.is_empty() {
             // A script rename can also change the event module after the screen edit.
             let (stem, files) = project.package_files(screen, &plan.changes)?;
             plan.hash = Some(fingerprint(&files, &stem)?);
         }
     }
-    Ok(plan)
+    Ok(())
 }
 
-fn edit_content(
-    project: &Project,
-    ops: &[&Value],
-    manifest: &mut Value,
-    plan: &mut Plan,
-    event_path: Option<String>,
-) -> Result<Value> {
-    let mut req =
-        json!({"files":{},"baseline":[],"tagBaseline":{},"operations":ops,"eventPath":event_path});
-    let mut budget = 64 * 1024 * 1024usize;
-    for path in project.files().keys().chain(
-        plan.changes
-            .keys()
-            .filter(|p| !project.files().contains_key(*p)),
-    ) {
-        let base = path.strip_prefix(".editor/baseline/");
-        let key = base.unwrap_or(path);
-        let lower = key.to_lowercase();
-        let tags = lower.contains("/hmi tags/") && lower.ends_with(".hmi.yml");
-        if base.is_some() {
-            req["baseline"].as_array_mut().unwrap().push(json!(key));
-            if !tags {
-                continue;
-            }
-        } else if !(tags
-            || lower.ends_with(".hmi.js")
-            || lower.ends_with(".xml")
-            || lower.ends_with("/definition.json")
-            || lower.contains("/scripts/") && lower.ends_with(".hmi.yml"))
-        {
-            continue;
-        }
-        let data = match plan.changes.get(path) {
-            Some(Some(v)) => v.clone(),
-            Some(None) => continue,
-            None => project.read(path)?,
-        };
-        budget = budget
-            .checked_sub(data.len())
-            .context("Project content exceeds 64 MiB")?;
-        req[if base.is_some() {
-            "tagBaseline"
-        } else {
-            "files"
-        }][key] = json!(decode(&data)?);
+#[test]
+fn rejected_project_batches_cannot_stage_changes() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?.join("Demo.deifinu");
+    crate::editor::create(&root, None)?;
+    let project = Project::open(&root)?;
+    for (batch, message) in [
+        (
+            json!({"operations":[{"op":"setProjectName","name":"Changed"}]}),
+            "Supply a screen name for the object edit batch.",
+        ),
+        (
+            json!({"screen":"  ","operations":[]}),
+            "Supply a screen name for the object edit batch.",
+        ),
+        (
+            json!({"operations":[{"op":"moveItem"},{"op":"createScreen"}]}),
+            "Create, copy, rename or delete one screen in its own batch.",
+        ),
+        (
+            json!({"operations":[{"op":"createTagTable"}],"expectHash":"f".repeat(64)}),
+            "ExpectHash requires a screen batch.",
+        ),
+    ] {
+        let plan = apply_cli(&project, &batch).map_err(|failure| failure.error)?;
+        assert_eq!(plan.diagnostics[0]["code"], "invalid_batch");
+        assert_eq!(plan.diagnostics[0]["message"], message);
+        assert!(plan.hash.is_none() && plan.changes.is_empty() && plan.order.is_empty());
     }
-    let result = edits::edit_content(&req)?;
-    plan.diagnostics
-        .extend_from_slice(array(&result["diagnostics"]));
-    if !plan.success() {
-        plan.changes.clear();
-        return Ok(Value::Null);
-    }
-    for (path, value) in result["changes"]
-        .as_object()
-        .context("Missing content edits")?
-    {
-        let exists = project.sources().contains(path);
-        ensure!(
-            exists || !project.files().keys().any(|p| p.eq_ignore_ascii_case(path)),
-            "An unlisted project file occupies '{path}'."
-        );
-        let old = if exists {
-            Some(project.read(path)?)
-        } else {
-            None
-        };
-        let lower = path.to_ascii_lowercase();
-        ensure!(
-            path.starts_with("source/")
-                && (lower.ends_with(".hmi.yml") || lower.ends_with(".hmi.js")),
-            "Invalid script or tag path"
-        );
-        ensure!(
-            !value.is_null()
-                || !project
-                    .files()
-                    .contains_key(&format!(".editor/baseline/{path}")),
-            "Cannot remove a captured source"
-        );
-        let event = lower.ends_with(".screen.virtualeventmodule.hmi.js");
-        if !event && (!exists || value.is_null()) {
-            let contents = &mut manifest["contents"];
-            if contents["resources"].is_null() {
-                contents["resources"] = json!([]);
-            }
-            let resources = contents["resources"]
-                .as_array_mut()
-                .context("Invalid resources")?;
-            if value.is_null() {
-                resources.retain(|p| p != path);
-            } else {
-                resources.push(json!(path));
-            }
-        }
-        plan.stage(
-            project,
-            path,
-            value.as_str().map(|s| encode(old.as_ref(), s)),
-        )?;
-    }
-    Ok(result["eventImports"].clone())
+    Ok(())
 }
 
 #[test]

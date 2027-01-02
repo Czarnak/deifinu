@@ -59,7 +59,7 @@ pub(super) fn apply(project: &Project) -> Result<(Changes, Vec<Value>)> {
             project,
             Some(&screen.view_path),
             &screen.source_path,
-            bytes,
+            &crate::bundle::Files::from([(path, bytes.clone())]),
         )?;
         ensure!(
             changes

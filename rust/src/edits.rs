@@ -11,7 +11,7 @@ mod yaml;
 pub use check::{file_stem, read as read_source, tia_name};
 pub(crate) use geometry::{centered, is_geometry};
 pub use screen::scripts::interface_parameters;
-pub(crate) use yaml::{children as yaml_children, inner as yaml_inner};
+pub(crate) use yaml::{children as yaml_children, failsafe as yaml_failsafe, inner as yaml_inner};
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -79,6 +79,14 @@ fn diagnostic(error: &anyhow::Error) -> Value {
 }
 
 pub(crate) fn syntax(source: &str, language: tree_sitter::Language) -> Result<tree_sitter::Tree> {
+    let tree = syntax_tree(source, language)?;
+    anyhow::ensure!(!tree.root_node().has_error(), "Invalid source syntax");
+    Ok(tree)
+}
+
+// Keep parse limits identical when a caller needs the error nodes to explain
+// a rejection. Callers must still reject any tree containing syntax errors.
+fn syntax_tree(source: &str, language: tree_sitter::Language) -> Result<tree_sitter::Tree> {
     use std::{
         ops::ControlFlow,
         time::{Duration, Instant},
@@ -98,15 +106,13 @@ pub(crate) fn syntax(source: &str, language: tree_sitter::Language) -> Result<tr
             ControlFlow::Break(())
         }
     };
-    let tree = parser
+    parser
         .parse_with_options(
             &mut |offset, _| source.as_bytes().get(offset..).unwrap_or_default(),
             None,
             Some(ParseOptions::new().progress_callback(&mut check)),
         )
-        .ok_or_else(|| anyhow::anyhow!("Parsing the engineering source timed out"))?;
-    anyhow::ensure!(!tree.root_node().has_error(), "Invalid source syntax");
-    Ok(tree)
+        .ok_or_else(|| anyhow::anyhow!("Parsing the engineering source timed out"))
 }
 
 /// Preserve the public string interface for clients built against the first

@@ -202,11 +202,37 @@ impl Workspace {
     pub(crate) fn project_inventory<'a>(
         paths: impl Iterator<Item = &'a str>,
         read: impl Fn(&str) -> Result<Vec<u8>>,
-    ) -> Result<Value> {
-        let files = Self::project_paths(paths)?;
+    ) -> Result<Self> {
+        let mut files = Self::project_paths(paths)?;
+        files.sort_unstable_by(|a, b| ordinal(a, b));
         let mut ws = Self::default();
         ws.index(files, |path, _| read(path))?;
-        Ok(ws.inventory())
+        Ok(ws)
+    }
+
+    /// Project a single staged screen with its own VCI document. A rejected
+    /// header leaves a null document for the projector to diagnose, whereas
+    /// companion diagnostics alone do not make a readable screen invalid.
+    pub(crate) fn edited_screen(&self, source: &str) -> Result<&Value> {
+        let path = self
+            .packages
+            .keys()
+            .next()
+            .filter(|path| {
+                self.packages.len() == 1
+                    && crate::ordinal_path_key(path) == crate::ordinal_path_key(source)
+            })
+            .context("The edited source does not contain a readable VCI screen.")?;
+        Ok(&self.sources[path].document)
+    }
+
+    /// Check recognized script metadata before tag tables, irrespective of
+    /// the directory names a retained project uses for those resources.
+    pub(crate) fn resource_checks(&self) -> impl Iterator<Item = (&str, &'static str)> {
+        self.scripts
+            .iter()
+            .map(|(path, _)| (path.as_str(), "script"))
+            .chain(self.tags.iter().map(|path| (path.as_str(), "tags")))
     }
 
     fn project_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Result<Vec<String>> {

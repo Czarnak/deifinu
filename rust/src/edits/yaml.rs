@@ -9,7 +9,7 @@ use yaml_rust2::scanner::TScalarStyle;
 
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 
-pub(super) fn failsafe(source: &str) -> Result<Value> {
+pub(crate) fn failsafe(source: &str) -> Result<Value> {
     ensure!(
         source.len() <= MAX_BYTES,
         "SIMATIC SD source exceeds 32 MiB"
@@ -92,6 +92,19 @@ fn quote(s: &str) -> String {
     out
 }
 
+/// JavaScript uses exponential notation outside [1e-6, 1e21) and treats -0 as 0.
+pub(super) fn js_number(value: f64) -> String {
+    if value == 0. {
+        "0".into()
+    } else if value.abs() >= 1e21 {
+        format!("{value:e}").replace('e', "e+")
+    } else if value.abs() < 1e-6 {
+        format!("{value:e}")
+    } else {
+        value.to_string()
+    }
+}
+
 fn scalar_text(value: &Value, old: &str, raw: bool) -> String {
     let word = match value {
         Value::String(s) => s.clone(),
@@ -108,7 +121,7 @@ fn scalar_text(value: &Value, old: &str, raw: bool) -> String {
                 b.to_string()
             }
         }
-        Value::Number(n) if n.is_f64() => n.as_f64().unwrap().to_string(),
+        Value::Number(n) if n.is_f64() => js_number(n.as_f64().unwrap()),
         _ => value.to_string(),
     };
     if old.starts_with('\'')
@@ -179,7 +192,7 @@ pub(super) fn dump(value: &Value) -> String {
 
 // Object equality in serde_json ignores insertion order. Layer and item
 // ordering is meaningful in an HMI, including an otherwise unchanged map.
-fn same(a: &Value, b: &Value, coerce: bool) -> bool {
+pub(super) fn same(a: &Value, b: &Value, coerce: bool) -> bool {
     match (a, b) {
         (Value::Object(a), Value::Object(b))
             if coerce && a.get("ObjectType").is_some_and(Value::is_string) =>
@@ -216,6 +229,7 @@ struct Layout<'a> {
     source: &'a str,
     nl: &'static str,
     raw: bool,
+    typed: bool,
 }
 
 pub(crate) fn children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
@@ -262,6 +276,21 @@ fn end(mut node: Node<'_>) -> usize {
 }
 
 impl<'a> Layout<'a> {
+    fn new(source: &'a str, inline_entries: &'a BTreeSet<String>) -> Self {
+        Self {
+            items: Default::default(),
+            inline_entries,
+            source,
+            raw: false,
+            typed: false,
+            nl: if source.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            },
+        }
+    }
+
     // Keep an item's original spelling and comments when it changes parents.
     // Ambiguous names cannot be used as source locations.
     fn index_items(&mut self, node: Node<'a>, value: &'a Value, items: bool) -> Result<()> {
@@ -364,8 +393,9 @@ impl<'a> Layout<'a> {
                     entry.replace('\n', self.nl)
                 ));
             } else {
-                // Threshold and checkbox parts use YAML's lowercase booleans.
-                let value = if next.is_boolean() && matches!(key.as_str(), "Enable" | "IsSelected")
+                // Generated YAML uses native booleans. Existing scalars keep their spelling.
+                let value = if next.is_boolean()
+                    && (self.typed || matches!(key.as_str(), "Enable" | "IsSelected" | "Visible"))
                 {
                     next.to_string()
                 } else {
@@ -574,7 +604,8 @@ impl<'a> Layout<'a> {
                 if flow {
                     // On an inline item, insert new coordinates before the first
                     // key. Existing trailing commas and comments stay in place.
-                    if let Some(first) = pairs.first()
+                    if !self.typed
+                        && let Some(first) = pairs.first()
                         && a.get("ObjectType").is_some_and(Value::is_string)
                         && added
                             .keys()
@@ -619,10 +650,11 @@ impl<'a> Layout<'a> {
                     // Intake verifies complete inserted lines. At EOF there is
                     // no original terminator to reuse after the last field.
                     let terminate = line_end == self.source.len()
-                        && a.get("ObjectType").is_some_and(Value::is_string)
-                        && added.keys().all(|key| {
-                            matches!(key.as_str(), "Left" | "Top" | "CenterX" | "CenterY")
-                        });
+                        && (self.typed
+                            || (a.get("ObjectType").is_some_and(Value::is_string)
+                                && added.keys().all(|key| {
+                                    matches!(key.as_str(), "Left" | "Top" | "CenterX" | "CenterY")
+                                })));
                     let indent = node.start_position().column;
                     let mut extra = String::new();
                     for (key, next) in added {
@@ -705,28 +737,108 @@ impl<'a> Layout<'a> {
     }
 }
 
+/// Resolve the exact source pair using the decoded mapping's preserved order.
+pub(super) fn source_pair<'a>(
+    mut node: Node<'a>,
+    document: &Value,
+    path: &[&str],
+) -> Result<Node<'a>> {
+    let mut pair = node;
+    let mut value = document;
+    for &key in path {
+        let parent = value.as_object().context("Expected a mapping")?;
+        let (entry, (_, next)) = children(inner(node)?)
+            .zip(parent)
+            .find(|(_, (name, _))| *name == key)
+            .context("Missing mapping entry")?;
+        pair = entry;
+        node = pair
+            .child_by_field_name("value")
+            .context("Missing mapping value")?;
+        value = next;
+    }
+    Ok(pair)
+}
+
+/// Check retained syntax on the selected item, including scalars the copy
+/// won't otherwise patch. Decoded values no longer carry tags or anchors.
+pub(super) fn clipboard_pair<'a>(
+    node: Node<'a>,
+    document: &Value,
+    screen: &str,
+    layer: &str,
+    item: &str,
+) -> Result<Node<'a>> {
+    fn decorated(node: Node<'_>) -> bool {
+        if matches!(node.kind(), "anchor" | "tag") {
+            return true;
+        }
+        let mut cursor = node.walk();
+        node.named_children(&mut cursor).any(decorated)
+    }
+
+    let pair = source_pair(
+        node,
+        document,
+        &["Screens", screen, "Layers", layer, "Items", item],
+    )?;
+    if decorated(pair) {
+        return Err(super::issue(
+            "unsupported_yaml_layout",
+            "Clipboard items cannot use YAML anchors or tags.",
+            None,
+        ));
+    }
+    Ok(pair)
+}
+
+pub(super) fn item_span(
+    source: &str,
+    document: &Value,
+    screen: &str,
+    layer: &str,
+    item: &str,
+) -> Result<Range<usize>> {
+    let tree = super::syntax(source, tree_sitter_yaml::LANGUAGE.into())?;
+    let pair = clipboard_pair(tree.root_node(), document, screen, layer, item)?;
+    let entries = BTreeSet::new();
+    let layout = Layout::new(source, &entries);
+    let line = layout.line_start(pair.start_byte());
+    if pair.kind() != "block_mapping_pair"
+        || !source[line..pair.start_byte()].bytes().all(|b| b == b' ')
+    {
+        return Err(super::issue(
+            "unsupported_yaml_layout",
+            "Structural edits require block YAML mappings.",
+            None,
+        ));
+    }
+    let start = layout.line_start(layout.with_comments(pair));
+    let stop = layout.line_end(end(pair));
+    let terminator = &source[stop..];
+    let newline_len = if terminator.starts_with("\r\n") {
+        2
+    } else {
+        usize::from(terminator.starts_with('\n'))
+    };
+    Ok(start..stop + newline_len)
+}
+
 fn update_with(
     source: &str,
     before: &Value,
     after: &Value,
     raw: bool,
+    typed: bool,
     inline_entries: &BTreeSet<String>,
 ) -> Result<String> {
     if same(before, after, false) {
         return Ok(source.to_owned());
     }
     let tree = super::syntax(source, tree_sitter_yaml::LANGUAGE.into())?;
-    let mut layout = Layout {
-        items: Default::default(),
-        inline_entries,
-        source,
-        raw,
-        nl: if source.contains("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        },
-    };
+    let mut layout = Layout::new(source, inline_entries);
+    layout.raw = raw;
+    layout.typed = typed;
     if before["Screens"].is_object() {
         layout.index_items(tree.root_node(), before, false)?;
     }
@@ -747,7 +859,11 @@ fn update_with(
 }
 
 pub(super) fn update(source: &str, before: &Value, after: &Value) -> Result<String> {
-    update_with(source, before, after, false, &BTreeSet::new())
+    update_with(source, before, after, false, false, &BTreeSet::new())
+}
+
+pub(super) fn update_typed(source: &str, before: &Value, after: &Value) -> Result<String> {
+    update_with(source, before, after, false, true, &BTreeSet::new())
 }
 
 /// Fresh translations use block lists. Copies keep the source entry's list style.
@@ -757,15 +873,9 @@ pub(super) fn library(
     inline_entries: &BTreeSet<String>,
 ) -> Result<String> {
     if let Some(source) = source {
-        return update_with(source, &parse(source)?, after, false, inline_entries);
+        return update_with(source, &parse(source)?, after, false, false, inline_entries);
     }
-    let layout = Layout {
-        source: "",
-        items: Default::default(),
-        nl: "\n",
-        raw: false,
-        inline_entries,
-    };
+    let layout = Layout::new("", inline_entries);
     let mut out = String::from("#Version: 2.0\n#DirectExport\n\n");
     for (key, value) in after.as_object().context("Expected a library mapping")? {
         out.push_str(&layout.added(key, value, 0)?);
@@ -778,13 +888,26 @@ pub(super) fn library(
 }
 
 pub(super) fn update_failsafe(source: &str, before: &Value, after: &Value) -> Result<String> {
-    update_with(source, before, after, true, &BTreeSet::new())
+    update_with(source, before, after, true, false, &BTreeSet::new())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn typed_edits_append_flow_keys_and_generate_native_yaml_booleans() -> Result<()> {
+        let source =
+            "Box: {ObjectType: HmiRectangle, Left: 1}\nLamp:\n  ObjectType: HmiRectangle\n";
+        let before = parse(source)?;
+        let mut after = before.clone();
+        after["Box"]["Width"] = json!(48);
+        after["Lamp"]["Visible"] = json!(false);
+        let expected = source.replace("Left: 1}", "Left: 1, \"Width\": 48}") + "  Visible: false\n";
+        assert_eq!(update_typed(source, &before, &after)?, expected);
+        Ok(())
+    }
 
     #[test]
     fn keeps_spelling_and_comments_around_patches() -> Result<()> {

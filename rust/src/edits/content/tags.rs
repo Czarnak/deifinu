@@ -624,11 +624,9 @@ pub(super) fn apply(original: &Files, baseline: &Value, ops: Vec<&Value>) -> Res
             update(&files, baseline, path, name, &folder, op)?
         };
         files.insert(path.into(), json!(text));
-        if original.get(path).is_none_or(|v| *v != text) {
-            changes.insert(path.into(), Value::String(text));
-        } else {
-            changes.shift_remove(path);
-        }
+        changes.insert(path.into(), Value::String(text));
     }
+    // Keep first-touch order even when a later row temporarily restores a table.
+    changes.retain(|path, text| original.get(path) != Some(text));
     Ok(changes)
 }

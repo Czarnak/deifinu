@@ -17,6 +17,176 @@ fn plan(source: &str) -> Result<(String, Vec<Value>)> {
     intake(source, "Bench", PATH)
 }
 
+fn batch(source: &str, operations: Value) -> Value {
+    let result = edits::edit_screen(&json!({
+        "source":source, "eventModule":"// preserve me",
+        "batch":{"screen":"Bench","operations":operations}
+    }))
+    .unwrap();
+    if result["diagnostics"] != json!([]) {
+        assert_eq!(result["source"], source);
+        assert_eq!(result["eventModule"], "// preserve me");
+    }
+    result
+}
+
+#[test]
+fn batch_workspace_rolls_back_scalar_and_structural_edits_at_the_outer_edge() {
+    for operation in [
+        json!({"op":"moveItem","item":"Plate","left":-301}),
+        json!({"op":"moveItemBy","item":"Plate","dx":302,"dy":0}),
+        json!({"op":"resizeItem","item":"Plate","width":596,"height":476}),
+        json!({"op":"setProperty","item":"Plate","property":"Top","value":485}),
+        json!({"op":"setScreenProperties","width":100}),
+        json!({"op":"addItem","type":"HmiRectangle","name":"Extra","set":{"Left":590,"Top":10,"Width":20,"Height":20}}),
+    ] {
+        let result = batch(
+            SOURCE,
+            json!([
+                {"op":"moveItemBy","item":"Spare","dx":1,"dy":0}, operation
+            ]),
+        );
+        assert_eq!(
+            result["diagnostics"][0]["code"], "workspace_limit",
+            "{result}"
+        );
+    }
+    let result = batch(
+        SOURCE,
+        json!([
+            {"op":"moveItemBy","item":"Plate","dx":400,"dy":0},
+            {"op":"moveItemBy","item":"Plate","dx":-99,"dy":0}
+        ]),
+    );
+    assert_eq!(result["diagnostics"], json!([]));
+    assert_eq!(result["source"], SOURCE.replace("Left: 5 #", "Left: 306 #"));
+}
+
+#[test]
+fn batch_workspace_reports_transformed_descendants_and_all_final_outliers_in_order() {
+    let result = batch(
+        SOURCE,
+        json!([
+            {"op":"moveItemBy","item":"Assembly","dx":-500,"dy":0},
+            {"op":"moveItem","item":"Plate","left":307}
+        ]),
+    );
+    let expected = ["Plate", "Indicator"].map(|item| json!({
+        "severity":"error", "code":"workspace_limit", "screen":"Bench", "item":item,
+        "message":format!("Layer_0 / {item} exceeds the editing workspace (X -300 to 600, Y -480 to 960)."),
+        "suggestion":"Keep the whole object inside the workspace or change the screen dimensions."
+    }));
+    assert_eq!(result["diagnostics"], json!(expected));
+}
+
+#[test]
+fn batch_workspace_preserves_only_unchanged_legacy_targets_and_geometry() {
+    let source = plate(700, 5, 294, 476);
+    for operation in [
+        json!({"op":"moveItemBy","item":"Spare","dx":-30,"dy":0}),
+        json!({"op":"orderItem","item":"Plate","index":1}),
+        json!({"op":"moveItem","item":"Plate","left":306}),
+    ] {
+        let result = batch(&source, json!([operation]));
+        assert_eq!(result["diagnostics"], json!([]), "{result}");
+    }
+    for operation in [
+        json!({"op":"copyItem","item":"Plate","name":"Copy"}),
+        json!({"op":"renameItem","item":"Plate","name":"Renamed"}),
+        json!({"op":"moveItemBy","item":"Plate","dx":20,"dy":0}),
+        json!({"op":"setScreenProperties","height":500}),
+    ] {
+        let result = batch(&source, json!([operation]));
+        assert_eq!(
+            result["diagnostics"][0]["code"], "workspace_limit",
+            "{result}"
+        );
+    }
+    let source = SOURCE.replace("Left: 200", "Left: -300");
+    let result = batch(
+        &source,
+        json!([{"op":"renameItem","item":"Assembly","name":"Other"}]),
+    );
+    assert_eq!(result["diagnostics"][0]["item"], "Indicator", "{result}");
+}
+
+#[test]
+fn batch_workspace_compares_projected_points_even_if_the_box_is_identical() {
+    let source = SOURCE.replace(
+        "          Spare:",
+        "          Line: { ObjectType: HmiLine, Left: 700, Top: 10, X1: 0, X2: 70 }\n          Spare:",
+    );
+    let result = batch(
+        &source,
+        json!([
+            {"op":"setProperty","item":"Line","property":"X1","value":70},
+            {"op":"setProperty","item":"Line","property":"X2","value":0}
+        ]),
+    );
+    assert_eq!(
+        result["diagnostics"][0]["code"], "workspace_limit",
+        "{result}"
+    );
+    assert_eq!(result["diagnostics"][0]["item"], "Line");
+}
+
+#[test]
+fn batch_workspace_discards_series_metadata_and_generated_companions_on_failure() {
+    let result = edits::edit_screen(&json!({
+        "source":SOURCE, "batch":{"screen":"Bench","operations":[
+            {"op":"duplicateSeries","item":"Plate","count":1,"start":1,"padding":1,
+             "dx":700,"dy":0,"namePattern":"Copy{n}","tagRules":[]},
+            {"op":"setEvent","item":"Spare","event":"Tapped",
+             "action":{"kind":"script","script":"return;"}}
+        ]}
+    }))
+    .unwrap();
+    assert_eq!(
+        result["diagnostics"][0]["code"], "workspace_limit",
+        "{result}"
+    );
+    assert_eq!(result["diagnostics"][0]["item"], "Copy1");
+    assert_eq!(result["source"], SOURCE);
+    assert!(result.get("seriesPreview").is_none());
+    assert!(result.get("eventModule").is_none());
+}
+
+#[test]
+fn batch_workspace_reports_unavailable_geometry_without_leaking_parser_details() {
+    let issues = problems("Screens: {}", "Missing", None);
+    assert_eq!(
+        issues,
+        [json!({
+            "severity":"error", "code":"workspace_geometry_unavailable", "screen":"Missing",
+            "message":"The edited screen could not be projected to check its workspace limits."
+        })]
+    );
+}
+
+#[test]
+fn batch_workspace_uses_authored_axes_and_selected_screen_in_headerless_documents() {
+    let source = SOURCE
+        .replace("#Version: 2.0\n", "")
+        .replace("Screens:", "Screens:\n  Other: { ObjectType: HmiScreen }")
+        .replace("Height: 480", "")
+        .replace("Height: 476", "");
+    let result = batch(
+        &source,
+        json!([{"op":"moveItem","item":"Plate","left":306,"top":-9999}]),
+    );
+    assert_eq!(result["diagnostics"], json!([]), "{result}");
+    for left in [-301, 307] {
+        let result = batch(
+            &source,
+            json!([{"op":"moveItem","item":"Plate","left":left}]),
+        );
+        assert_eq!(
+            result["diagnostics"][0]["message"],
+            "Layer_0 / Plate exceeds the editing workspace (X -300 to 600)."
+        );
+    }
+}
+
 #[test]
 fn ordinary_overhangs_and_missing_dimensions_are_not_fitted_to_the_wireframe() -> Result<()> {
     for source in [

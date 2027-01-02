@@ -43,17 +43,95 @@ impl Item {
     pub fn grouped(&self) -> bool {
         !self.groups.is_empty()
     }
+
+    /// JSON keys retain the spelling but not the YAML type. A selector such as
+    /// "123" can only address a string key, including after a rename or move.
+    pub(super) fn check_choice(
+        &self,
+        source: &str,
+        document: &Value,
+        screen: &str,
+        op: &Value,
+        choice: &str,
+    ) -> Result<()> {
+        let item = self.get(&document["Screens"][screen]);
+        if self.kind != "HmiCheckBoxGroup" || item["SelectionItems"].get(choice).is_none() {
+            return Ok(());
+        }
+        let mut path = vec!["Screens", screen, "Layers", &self.layer];
+        for group in &self.groups {
+            path.extend(["Items", group]);
+        }
+        path.extend(["Items", &self.name, "SelectionItems", choice]);
+        let tree = crate::edits::syntax(source, tree_sitter_yaml::LANGUAGE.into())?;
+        if !string_key(yaml::source_pair(tree.root_node(), document, &path)?)? {
+            let key = if op["op"] == "setItemTexts" {
+                "Text"
+            } else {
+                "IsSelected"
+            };
+            localized::static_path(item, &["SelectionItems", choice, key])?;
+            return property_error(
+                "invalid_checkbox_choice",
+                "Choose an existing checkbox selection item.",
+                "SelectionItems",
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_scalar_geometry(&self, screen: &Value) -> Result<()> {
+        if self.groups.len() > 1
+            || self.kind == "HmiGroup"
+                && entries(&self.get(screen)["Items"]).any(|(_, child)| {
+                    let kind = text(&child["ObjectType"]);
+                    kind == "HmiGroup" || !supported(kind)
+                })
+        {
+            return fail(
+                "locked_item",
+                "A group contains an unsupported object or a nested group.",
+            );
+        }
+        Ok(())
+    }
 }
 
-pub(super) fn index(screen: &Value, non_string_layers: &BTreeSet<String>) -> Result<Vec<Item>> {
+#[derive(Default)]
+pub(super) struct ScreenKeys {
+    layers: BTreeSet<String>,
+    items: BTreeSet<Vec<String>>,
+}
+
+pub(super) fn index(screen: &Value, keys: &ScreenKeys) -> Result<Vec<Item>> {
+    index_items(screen, keys, true)
+}
+
+pub(super) fn index_items(
+    screen: &Value,
+    keys: &ScreenKeys,
+    structural: bool,
+) -> Result<Vec<Item>> {
     fn gather(
         out: &mut Vec<Item>,
         layer: &str,
         groups: &mut Vec<String>,
         parent: &Value,
+        keys: &ScreenKeys,
+        structural: bool,
     ) -> Result<()> {
         for (position, (key, item)) in entries(&parent["Items"]).enumerate() {
-            if !item.is_object() {
+            let typed = !keys.items.is_empty()
+                && keys.items.contains(
+                    &std::iter::once(layer.to_owned())
+                        .chain(groups.iter().cloned())
+                        .chain(std::iter::once(key.clone()))
+                        .collect::<Vec<_>>(),
+                );
+            if typed || !item.is_object() {
+                if !structural {
+                    continue;
+                }
                 return fail(
                     "invalid_item",
                     "A screen item is not a named object mapping.",
@@ -69,7 +147,7 @@ pub(super) fn index(screen: &Value, non_string_layers: &BTreeSet<String>) -> Res
             });
             if kind == "HmiGroup" {
                 groups.push(key.clone());
-                gather(out, layer, groups, item)?;
+                gather(out, layer, groups, item, keys, structural)?;
                 groups.pop();
             }
         }
@@ -77,30 +155,52 @@ pub(super) fn index(screen: &Value, non_string_layers: &BTreeSet<String>) -> Res
     }
     let mut out = vec![];
     for (layer, object) in entries(&screen["Layers"]) {
-        if !non_string_layers.contains(layer) {
-            gather(&mut out, layer, &mut vec![], object)?;
+        if !keys.layers.contains(layer) {
+            gather(&mut out, layer, &mut vec![], object, keys, structural)?;
         }
     }
     Ok(out)
 }
 
-// The projection preserves spelling. The structural editor looks up a string
-// screen name, skips non-string layers, and rejects non-string item names.
+fn possibly_typed(name: &str) -> bool {
+    name.is_empty()
+        || name.starts_with(['+', '-', '.', '~'])
+        || name.as_bytes()[0].is_ascii_digit()
+        || ["true", "false", "null"]
+            .iter()
+            .any(|value| name.eq_ignore_ascii_case(value))
+}
+
+fn string_key(pair: Node<'_>) -> Result<bool> {
+    let key = yaml::inner(pair.child_by_field_name("key").context("Missing name.")?)?;
+    Ok(key.kind() != "plain_scalar"
+        || key
+            .named_child(0)
+            .is_some_and(|node| node.kind() == "string_scalar"))
+}
+
+pub(super) fn choice_selector(op: &Value) -> Option<&str> {
+    let choice = match text(&op["op"]) {
+        "setItemTexts" => op["selectionItem"].as_str()?,
+        "setTypedProperty" => match array(&op["path"]) {
+            [choices, name, key] if choices == "SelectionItems" && key == "IsSelected" => {
+                text(name)
+            }
+            _ => return None,
+        },
+        _ => return None,
+    };
+    possibly_typed(choice).then_some(choice)
+}
+
+// The projection preserves spelling. The editor looks up string keys only.
+// A scalar batch skips malformed items, while structural edits reject them.
 // None means the selected screen is not addressable by a string key.
 pub(super) fn structural_layers(
     source: &str,
     document: &Value,
     screen: &str,
-) -> Result<Option<BTreeSet<String>>> {
-    fn possibly_typed(name: &str) -> bool {
-        name.is_empty()
-            || name.starts_with(['+', '-', '.', '~'])
-            || name.as_bytes()[0].is_ascii_digit()
-            || ["true", "false", "null"]
-                .iter()
-                .any(|value| name.eq_ignore_ascii_case(value))
-    }
-
+) -> Result<Option<ScreenKeys>> {
     fn check_items(parent: &Value) -> bool {
         entries(&parent["Items"]).any(|(name, item)| {
             possibly_typed(name) || (item["ObjectType"] == "HmiGroup" && check_items(item))
@@ -110,7 +210,7 @@ pub(super) fn structural_layers(
     // Only consult the original tokens when the YAML core schema might
     // assign a non-string type to one of the selected screen's keys.
     let value = &document["Screens"][screen];
-    let mut skipped = BTreeSet::new();
+    let mut skipped = ScreenKeys::default();
     if !possibly_typed(screen)
         && !entries(&value["Layers"])
             .any(|(name, layer)| possibly_typed(name) || check_items(layer))
@@ -138,29 +238,24 @@ pub(super) fn structural_layers(
         yaml::inner(child(entry)?)
     }
 
-    fn string_key(pair: Node<'_>) -> Result<bool> {
-        let key = yaml::inner(pair.child_by_field_name("key").context("Missing name.")?)?;
-        Ok(key.kind() != "plain_scalar"
-            || key
-                .named_child(0)
-                .is_some_and(|node| node.kind() == "string_scalar"))
-    }
-
-    fn check(parent: Node<'_>, value: &Value) -> Result<()> {
+    fn check(
+        parent: Node<'_>,
+        value: &Value,
+        path: &mut Vec<String>,
+        keys: &mut ScreenKeys,
+    ) -> Result<()> {
         if !value["Items"].is_object() {
             return Ok(());
         }
         let items = mapping(parent, value, "Items")?;
-        for (pair, (_, item)) in yaml::children(items).zip(entries(&value["Items"])) {
+        for (pair, (name, item)) in yaml::children(items).zip(entries(&value["Items"])) {
+            path.push(name.clone());
             if !string_key(pair)? {
-                return fail(
-                    "invalid_item",
-                    "A screen item is not a named object mapping.",
-                );
+                keys.items.insert(path.clone());
+            } else if item["ObjectType"] == "HmiGroup" {
+                check(child(pair)?, item, path, keys)?;
             }
-            if item["ObjectType"] == "HmiGroup" {
-                check(child(pair)?, item)?;
-            }
+            path.pop();
         }
         Ok(())
     }
@@ -171,12 +266,15 @@ pub(super) fn structural_layers(
     if !string_key(root)? {
         return Ok(None);
     }
+    if !value["Layers"].is_object() {
+        return Ok(Some(skipped));
+    }
     let layers = mapping(child(root)?, value, "Layers")?;
     for (pair, (name, layer)) in yaml::children(layers).zip(entries(&value["Layers"])) {
         if !string_key(pair)? {
-            skipped.insert(name.clone());
+            skipped.layers.insert(name.clone());
         } else if let Some(node) = pair.child_by_field_name("value") {
-            check(node, layer)?;
+            check(node, layer, &mut vec![name.clone()], &mut skipped)?;
         }
     }
     Ok(Some(skipped))
@@ -202,6 +300,7 @@ fn editable(kind: &str, op: &Value) -> bool {
     }
 }
 pub(super) fn find<'a>(items: &'a [Item], op: &Value) -> Result<&'a Item> {
+    let scalar = scalar_operation(op);
     let key = text(&op["item"]);
     let mut found = items
         .iter()
@@ -209,21 +308,31 @@ pub(super) fn find<'a>(items: &'a [Item], op: &Value) -> Result<&'a Item> {
     let item = found.next().ok_or_else(|| {
         error(
             "item_not_found",
-            format!("No item named {key} exists in this location."),
+            if scalar {
+                "No object with this name exists in the requested screen or layer.".to_owned()
+            } else {
+                format!("No item named {key} exists in this location.")
+            },
         )
     })?;
     if found.next().is_some() {
         return fail(
             "ambiguous_item",
-            if matches!(
-                text(&op["op"]),
-                "setProperty" | "setText" | "bindTag" | "moveItem"
-            ) {
+            if scalar {
                 "Several objects have this name.".to_string()
             } else {
                 format!("Several items are named {key}. Supply its layer.")
             },
         );
+    }
+    if scalar {
+        if !editable(&item.kind, op) {
+            return fail(
+                "locked_item",
+                "This object type is read-only in the editor.",
+            );
+        }
+        return Ok(item);
     }
     if item.groups.len() > 1
         || !editable(&item.kind, op)
@@ -263,9 +372,7 @@ pub(super) fn reserve(occupied: &mut BTreeSet<String>, key: &str, code: &str) ->
 }
 impl Edit<'_> {
     pub(super) fn layer_mut<'a>(&self, screen: &'a mut Value, key: &str) -> Result<&'a mut Value> {
-        if self.non_string_layers.contains(key)
-            || screen["Layers"][key]["ObjectType"] != "HmiLayerPart"
-        {
+        if self.keys.layers.contains(key) || screen["Layers"][key]["ObjectType"] != "HmiLayerPart" {
             return fail(
                 "layer_not_found",
                 format!("No layer named {key} exists in the screen."),
@@ -308,8 +415,8 @@ fn initial_value(kind: &str, key: &str, value: &Value) -> Option<Value> {
     }
     if matches!(kind, "HmiSlider" | "HmiBar") && key == "ProcessValue" {
         return if value == "" || numeric(value).is_some() {
-            Some(if value.is_number() {
-                json!(value.to_string())
+            Some(if let Some(number) = value.as_f64() {
+                json!(yaml::js_number(number))
             } else {
                 json!(text(value).trim())
             })
@@ -332,15 +439,19 @@ fn initial_value(kind: &str, key: &str, value: &Value) -> Option<Value> {
         "structured" => key == "Points" && value.is_array() && array(value).iter().all(point),
         _ => false,
     };
-    (ok && (!matches!(key, "Width" | "Height" | "Radius" | "RadiusX" | "RadiusY")
-        || numeric(value)? > 0.))
-        .then(|| value.clone())
+    ok.then(|| value.clone())
 }
 
 impl Edit<'_> {
     fn new_item(&mut self, op: &Value) -> Result<Value> {
         let kind = text(&op["type"]);
-        if !supported(kind) || kind == "HmiGroup" {
+        if kind == "HmiGroup" {
+            return fail(
+                "unsupported_item_creation",
+                "Use groupItems to create a group containing at least two items.",
+            );
+        }
+        if !supported(kind) {
             return fail(
                 "unsupported_item_creation",
                 format!("Creation is not available for {kind}."),
@@ -362,16 +473,29 @@ impl Edit<'_> {
             _ => (),
         }
         if kind == "HmiCheckBoxGroup" {
-            self.new_text(&mut fields, op)?;
+            // Choices get generated labels, independent of any user-supplied Text.
+            self.new_text(&mut fields, &json!({"type":kind}))?;
         }
         for (key, value) in entries(&op["set"]) {
-            fields[key] = initial_value(kind, key, value).ok_or_else(|| {
+            let next = initial_value(kind, key, value).ok_or_else(|| {
                 issue(
                     "invalid_item_property",
                     format!("{key} cannot be set to that value when creating {kind}."),
                     Some(key),
                 )
             })?;
+            if matches!(
+                key.as_str(),
+                "Width" | "Height" | "Radius" | "RadiusX" | "RadiusY"
+            ) && numeric(&next).is_some_and(|n| n <= 0.)
+            {
+                return property_error(
+                    "invalid_item_property",
+                    format!("{key} must be positive."),
+                    key,
+                );
+            }
+            fields[key] = next;
         }
         if kind == "HmiFaceplateContainer" {
             if !name(&fields["ContainedType"]) {
@@ -397,7 +521,14 @@ impl Edit<'_> {
                 "Points",
             );
         }
-        if op.get("text").is_some() && kind != "HmiCheckBoxGroup" {
+        if op.get("text").is_some() {
+            if property(kind, "Text").is_none() {
+                return property_error(
+                    "invalid_item_property",
+                    format!("{kind} does not have a Text property."),
+                    "Text",
+                );
+            }
             self.new_text(&mut fields, op)?;
         }
         Ok(fields)
@@ -786,5 +917,58 @@ impl Edit<'_> {
             _ => return fail("invalid_operation", "Unknown object operation."),
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod creation_tests {
+    use super::*;
+
+    #[test]
+    fn new_item_diagnostics_identify_the_specific_creation_rule() {
+        let source = "Screens:\n  Demo:\n    ObjectType: HmiScreen\n    Layers:\n      Layer_0:\n        ObjectType: HmiLayerPart\n";
+        for (mut op, code, property, message) in [
+            (
+                json!({"type":"HmiGroup"}),
+                "unsupported_item_creation",
+                Value::Null,
+                "Use groupItems to create a group containing at least two items.",
+            ),
+            (
+                json!({"type":"HmiRectangle","set":{"Width":0}}),
+                "invalid_item_property",
+                json!("Width"),
+                "Width must be positive.",
+            ),
+            (
+                json!({"type":"HmiCheckBoxGroup","text":{"en-US":"Choice"}}),
+                "invalid_item_property",
+                json!("Text"),
+                "HmiCheckBoxGroup does not have a Text property.",
+            ),
+        ] {
+            op["op"] = json!("addItem");
+            op["name"] = json!("Item1");
+            let result = super::super::edit(&json!({
+                "source":source, "batch":{"screen":"Demo","operations":[op]}
+            }))
+            .unwrap();
+            let diagnostic = &result["diagnostics"][0];
+            assert_eq!(diagnostic["code"], code);
+            assert_eq!(diagnostic["property"], property);
+            assert_eq!(diagnostic["message"], message);
+            assert_eq!(result["source"], source);
+            assert!(result.get("textLibrary").is_none());
+        }
+    }
+
+    #[test]
+    fn creating_a_numeric_control_uses_javascript_process_value_spelling() {
+        for (value, expected) in [(json!(2.0), "2"), (json!(1e-7), "1e-7")] {
+            assert_eq!(
+                initial_value("HmiBar", "ProcessValue", &value),
+                Some(json!(expected))
+            );
+        }
     }
 }

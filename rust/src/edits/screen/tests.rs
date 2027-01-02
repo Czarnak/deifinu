@@ -59,6 +59,146 @@ fn items(v: &Value) -> Value {
 }
 
 #[test]
+fn scalar_batch_reindexes_flow_keys_after_inserting_a_missing_coordinate() {
+    let source = SOURCE.replace(
+        "          Center:",
+        "          Box: { ObjectType: HmiRectangle, Visible: true, Width: 20, Height: 20 }\n          Center:",
+    );
+    let result = success(
+        json!({"source":source}),
+        json!([
+            {"op":"moveItemBy","item":"Box","dx":5,"dy":0},
+            {"op":"setTypedProperty","item":"Box","path":["Visible"],"value":false}
+        ]),
+    );
+    assert_eq!(
+        result["source"],
+        source.replace(
+            "Box: { ObjectType: HmiRectangle, Visible: true",
+            "Box: { Left: 5, ObjectType: HmiRectangle, Visible: false"
+        )
+    );
+}
+
+#[test]
+fn scalar_batch_diagnostics_distinguish_missing_locked_and_read_only_targets() {
+    let result = request(
+        json!({}),
+        json!([
+            {"op":"moveItem","item":"Button","left":40},
+            {"op":"moveItem","item":"Missing","left":10}
+        ]),
+    );
+    assert_eq!(result["source"], SOURCE);
+    assert_eq!(
+        result["diagnostics"],
+        json!([{
+            "code":"item_not_found","severity":"error","screen":"Pump","item":"Missing",
+            "message":"No object with this name exists in the requested screen or layer."
+        }])
+    );
+    let result = request(
+        json!({"source":SOURCE.replace("HmiButton","HmiClock")}),
+        json!([{"op":"moveItem","item":"Button","left":40}]),
+    );
+    assert_eq!(
+        result["diagnostics"][0]["message"],
+        "This object type is read-only in the editor."
+    );
+    let result = request(
+        json!({}),
+        json!([
+            {"op":"setProperty","item":"Button","property":"ObjectType","value":"HmiCircle"}
+        ]),
+    );
+    assert_eq!(
+        result["diagnostics"][0]["message"],
+        "This property identifies the object and cannot be changed here."
+    );
+}
+
+#[test]
+fn scalar_batch_skips_malformed_and_non_string_keys_without_weakening_structural_edits() {
+    let source = SOURCE.replace(
+        "          Center:",
+        "          Broken: 7\n          Center:",
+    );
+    let movement = json!([{"op":"moveItem","item":"Button","left":40}]);
+    success(json!({"source":source}), movement.clone());
+    blocked(
+        json!({"source":source}),
+        json!([{"op":"moveItemBy","item":"Button","dx":-10,"dy":0}]),
+        "invalid_item",
+    );
+    for (from, to, target) in [("Button:", "true:", "true"), ("Layer_0:", "123:", "Button")] {
+        let source = SOURCE.replace(from, to);
+        let operations = json!([{"op":"moveItem","item":target,"left":40}]);
+        blocked(
+            json!({"source":source}),
+            operations.clone(),
+            "item_not_found",
+        );
+        let quoted = SOURCE.replace(from, &format!("'{}':", to.trim_end_matches(':')));
+        success(json!({"source":quoted}), operations);
+    }
+    let source = SOURCE.replace("Pump:", "123:");
+    let result =
+        edit(&json!({"source":source,"batch":{"screen":"123","operations":movement}})).unwrap();
+    assert_eq!(result["diagnostics"][0]["code"], "screen_not_found");
+    assert!(result["diagnostics"][0].get("item").is_none());
+}
+
+#[test]
+fn scalar_batch_checks_exact_dynamic_properties_and_background_first() {
+    let source = SOURCE.replace(
+        "Left: 50",
+        "Dynamics: { Track: { Property: .Left } }\n            Left: 50",
+    );
+    let operations = json!([{"op":"moveItem","item":"Button","left":40}]);
+    success(json!({"source":source}), operations.clone());
+    blocked(
+        json!({"source":source.replace(".Left", "Left")}),
+        operations,
+        "dynamic_geometry",
+    );
+    let result = request(
+        json!({}),
+        json!([{"op":"setScreenProperties","width":0,"background":"invalid!"}]),
+    );
+    assert_eq!(
+        result["diagnostics"][0]["code"],
+        "invalid_screen_background"
+    );
+}
+
+#[test]
+fn scalar_batch_preflight_returns_the_bridge_request_location_and_no_partial_files() {
+    let result = edit(
+        &json!({"source":SOURCE,"textLibrary":"abc","fontLibrary":false,"batch":{"screen":"Pump"}}),
+    )
+    .unwrap();
+    assert_eq!(
+        result,
+        json!({"source":SOURCE,"diagnostics":[{
+            "severity":"error","code":"invalid_edit_request","message":"The optional font library must be a string."
+        }]})
+    );
+    let result = edit(&json!({"source":SOURCE,"batch":{"screen":"Pump"}})).unwrap();
+    assert!(result["diagnostics"][0].get("screen").is_none());
+    let result = request(
+        json!({}),
+        json!([{"op":"setProperty","item":"Button","property":" ","value":1}]),
+    );
+    assert_eq!(
+        result["diagnostics"],
+        json!([{
+            "severity":"error","code":"invalid_operation","message":"Operation 1 is invalid.",
+            "screen":"Pump","item":"Button"
+        }])
+    );
+}
+
+#[test]
 fn layer_order_copy_rename_and_delete_preserve_stacking() {
     let v = success(
         json!({}),
@@ -89,6 +229,50 @@ fn layer_order_copy_rename_and_delete_preserve_stacking() {
         json!([{"op":"orderItem","item":"Button","index":0}]),
     );
     assert_eq!(entries(&items(&ordered)).next().unwrap().0, "Button");
+}
+
+#[test]
+fn grouping_requires_authored_points_without_changing_compiled_geometry() {
+    let operations = json!([{"op":"groupItems","name":"Together","items":["Path","Button"]}]);
+    for (kind, nested, flat, authored) in [
+        (
+            "HmiPolyline",
+            "[[0, 0], [20, 20]]",
+            "{ item: [0,0,20,20] }",
+            "['0,0', '20,20']",
+        ),
+        (
+            "HmiPolygon",
+            "[[0, 0], [20, 20], [20, 0]]",
+            "{ item: [0,0,20,20,20,0] }",
+            "['0,0', '20,20', '20,0']",
+        ),
+    ] {
+        let make_source = |points: &str| {
+            SOURCE.replace(
+                "Center:\n            ObjectType: HmiCircle\n            CenterX: 30\n            CenterY: 40\n            Radius: 10",
+                &format!("Path:\n            ObjectType: {kind}\n            Points: {points}"),
+            ).replace("HmiButton", "HmiRectangle")
+        };
+        for points in [nested, flat] {
+            let source = make_source(points);
+            let result = request(json!({"source":source}), operations.clone());
+            assert_eq!(
+                result["diagnostics"][0]["code"], "invalid_geometry",
+                "{result}"
+            );
+            assert_eq!(
+                result["diagnostics"][0]["message"],
+                "Path has no usable geometry."
+            );
+            assert_eq!(result["source"], source);
+            let path = &items(&result)["Path"];
+            let (_, shape) = crate::projection::Transform::IDENTITY.place(path, kind);
+            assert_eq!(shape.unwrap().width, 20.0);
+        }
+        let result = success(json!({"source":make_source(authored)}), operations.clone());
+        assert_eq!(items(&result)["Together"]["Width"], 80);
+    }
 }
 
 #[test]

@@ -52,7 +52,8 @@ fn objects(screen: &Screen, node: &Value, layer: &Value, parent: &Value, result:
 }
 
 impl Screen {
-    fn contains(&self, path: &str) -> bool {
+    /// Does a project-relative source path belong to this screen package?
+    pub fn contains(&self, path: &str) -> bool {
         let stem = &self.source_path[..self.source_path.len() - SCREEN_SUFFIX.len()];
         crate::ordinal_path_key(path)
             .starts_with(&crate::ordinal_path_key(&format!("source/{stem}.screen.")))
@@ -66,7 +67,7 @@ impl Project {
         Ok(serde_json::from_str(text(&bytes)?)?)
     }
 
-    fn resource_index(&self, key: &str) -> Result<Value> {
+    pub(super) fn resource_index(&self, key: &str) -> Result<Value> {
         let value = &self.manifest()["contents"][key];
         if value.is_null() {
             return Ok(Value::Null);
@@ -160,22 +161,86 @@ impl Project {
         })
     }
 
+    fn resource_checks(&self, workspace: &crate::vci::Workspace) -> Vec<(String, &'static str)> {
+        let declared: BTreeSet<_> = self.resources().collect();
+        let mut queued = BTreeSet::new();
+        let mut checks = Vec::new();
+        for (relative, kind) in workspace.resource_checks() {
+            let path = format!("source/{relative}");
+            if declared.contains(path.as_str()) && queued.insert(crate::ordinal_path_key(&path)) {
+                checks.push((path, kind));
+            }
+        }
+        // A damaged module or tag table may no longer be recognizable by
+        // its contents. Still check a file identified by its export path.
+        for path in self.resources() {
+            let lower = path.to_ascii_lowercase();
+            if !lower.ends_with(".hmi.yml") || !queued.insert(crate::ordinal_path_key(path)) {
+                continue;
+            }
+            if lower.ends_with(".tagtable.hmi.yml") || lower.contains("/hmi tags/") {
+                checks.push((path.to_owned(), "tags"));
+            } else if lower.contains("/scripts/") {
+                checks.push((path.to_owned(), "script"));
+            }
+        }
+        checks
+    }
+
     pub fn check(&self, selector: Option<&str>) -> Result<Vec<Value>> {
         let selected = selector.map(|s| self.screen(s)).transpose()?;
         let mut diagnostics = Vec::new();
         let mut unreadable = BTreeSet::new();
         let mut requests = Vec::new();
         let mut batch_size = 0;
-        if !self.sources().is_empty() {
-            let inventory = crate::vci::Workspace::project_inventory(
+        let mut siblings: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        let mut seen = BTreeSet::new();
+        let paths = array(&self.manifest()["contents"]["sources"])
+            .iter()
+            .filter_map(Value::as_str)
+            .chain(self.resources().filter(|path| path.starts_with("source/")))
+            .filter(|path| seen.insert(crate::ordinal_path_key(path)));
+        for path in paths {
+            if self.files().contains_key(path) {
+                if let Some((folder, name)) = path.rsplit_once('/') {
+                    siblings
+                        .entry(crate::ordinal_path_key(folder))
+                        .or_default()
+                        .push(name);
+                }
+                continue;
+            }
+            if selected.is_some_and(|s| !s.contains(path)) {
+                continue;
+            }
+            diagnostics.push(json!({
+                "severity":"error", "code":"missing_source",
+                "message":format!("The source file '{path}' is missing."),
+                "screen":selected.map(|s| &s.name),
+                "suggestion":"Restore the source from a fresh export or the original snapshot."
+            }));
+            unreadable.insert(path.to_owned());
+        }
+        let mut checks: Vec<_> = self
+            .screens()
+            .iter()
+            .filter(|s| selected.is_none_or(|t| t.source_path == s.source_path))
+            .map(|s| (format!("source/{}", s.source_path), "screen", Some(&s.name)))
+            .collect();
+        if !self.sources().is_empty()
+            && (!siblings.is_empty() || self.root().join("source").is_dir())
+        {
+            let workspace = crate::vci::Workspace::project_inventory(
                 self.files()
                     .keys()
                     .filter_map(|path| path.strip_prefix("source/")),
                 |path| self.read(&format!("source/{path}")),
             )?;
-            for issue in array(&inventory["diagnostics"]) {
+            for issue in array(&workspace.inventory()["diagnostics"]) {
                 let path = format!("source/{}", issue["path"].as_str().unwrap_or("."));
-                if !self.sources().contains(&path) || selected.is_some_and(|s| !s.contains(&path)) {
+                if (issue["path"] != "." && !self.sources().contains(&path))
+                    || selected.is_some_and(|s| !s.contains(&path))
+                {
                     continue;
                 }
                 diagnostics.push(json!({"severity":"error","code":issue["code"],"message":format!("{path}: {}",issue["message"].as_str().unwrap_or_default()),
@@ -184,27 +249,12 @@ impl Project {
                     unreadable.insert(path);
                 }
             }
-        }
-        let mut checks: Vec<_> = self
-            .screens()
-            .iter()
-            .filter(|s| selected.is_none_or(|t| t.source_path == s.source_path))
-            .map(|s| (format!("source/{}", s.source_path), "screen", Some(&s.name)))
-            .collect();
-        if selected.is_none() {
-            for path in self.resources() {
-                let lower = path.to_ascii_lowercase();
-                if !lower.ends_with(".hmi.yml") {
-                    continue;
-                }
-                let kind = if lower.ends_with(".tagtable.hmi.yml") || lower.contains("/hmi tags/") {
-                    "tags"
-                } else if lower.contains("/scripts/") {
-                    "script"
-                } else {
-                    continue;
-                };
-                checks.push((path.to_owned(), kind, None));
+            if selected.is_none() {
+                checks.extend(
+                    self.resource_checks(&workspace)
+                        .into_iter()
+                        .map(|(path, kind)| (path, kind, None)),
+                );
             }
         }
         for (path, kind, screen) in checks {
@@ -212,30 +262,26 @@ impl Project {
                 continue;
             }
             let bytes = self.read(&path)?;
-            if batch_size + bytes.len() > 4 * 1024 * 1024 {
+            let source = text(&bytes)?;
+            let characters = source.encode_utf16().count();
+            if batch_size + characters > 4 * 1024 * 1024 {
                 preflight(&mut requests, &mut diagnostics)?;
                 batch_size = 0;
             }
-            batch_size += bytes.len();
-            let siblings: Vec<_> = self
-                .sources()
-                .iter()
-                .filter_map(|p| p.rsplit_once('/'))
-                .filter(|(dir, _)| {
-                    kind != "tags"
-                        && path
-                            .rsplit_once('/')
-                            .is_some_and(|(other, _)| dir.eq_ignore_ascii_case(other))
-                })
-                .map(|(_, name)| name)
-                .collect();
-            let mut options = json!({"screen":screen,"retainedFiles":siblings});
+            batch_size += characters;
+            let retained = path
+                .rsplit_once('/')
+                .filter(|_| kind != "tags")
+                .and_then(|(dir, _)| siblings.get(&crate::ordinal_path_key(dir)))
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let mut options = json!({"screen":screen,"retainedFiles":retained});
             if kind == "screen" {
                 let source = &self.manifest()["source"];
                 options["profile"] =
                     json!({"tiaVersion":source["tiaVersion"],"deviceType":source["deviceType"]});
             }
-            requests.push(json!({"kind":kind,"files":{"source":text(&bytes)?},"options":options}));
+            requests.push(json!({"kind":kind,"files":{"source":source},"options":options}));
         }
         preflight(&mut requests, &mut diagnostics)?;
         Ok(diagnostics)

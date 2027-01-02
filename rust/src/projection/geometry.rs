@@ -111,8 +111,8 @@ pub(super) fn local(data: &Value, object_type: &str) -> Option<Geometry> {
             } else {
                 ("polygon", 3)
             };
-            // Compiled points arrive as a flat sequence, exported screen
-            // points as string or array pairs. Both are local to the shape.
+            // Compiled shapes may use a flat sequence or nested pairs.
+            // Authored screen points use scalar coordinate pairs.
             let points = &data["Points"];
             let mut shape = Vec::new();
             if let Some(flat) = points["item"].as_array() {
@@ -216,6 +216,19 @@ fn arc_points(center: Point, rx: f64, ry: f64, start: f64, range: f64) -> Vec<Po
 }
 
 impl Geometry {
+    /// Read parent-local SIMATIC SD geometry for projection and grouping.
+    /// Compiled shapes can also use arrays, accepted by Transform::place.
+    pub(crate) fn authored(data: &Value, kind: &str) -> Option<Self> {
+        if matches!(kind, "HmiPolyline" | "HmiPolygon")
+            && !data["Points"]
+                .as_array()
+                .is_some_and(|points| points.iter().all(Value::is_string))
+        {
+            return None;
+        }
+        local(data, kind)
+    }
+
     fn from_points(kind: &'static str, points: Vec<Point>) -> Option<Self> {
         let Point { mut x, mut y } = *points.first()?;
         let (mut right, mut bottom) = (x, y);
@@ -327,17 +340,7 @@ impl Transform {
         kind: &str,
         editor: Option<Frame>,
     ) -> (Self, Option<Geometry>) {
-        // SIMATIC SD points must be scalar coordinate pairs. Compiled data
-        // may also have flat or nested arrays, handled separately by place().
-        let mut shape = if matches!(kind, "HmiPolyline" | "HmiPolygon")
-            && !data["Points"]
-                .as_array()
-                .is_some_and(|points| points.iter().all(Value::is_string))
-        {
-            None
-        } else {
-            local(data, kind)
-        };
+        let mut shape = Geometry::authored(data, kind);
         if shape.is_none() && editor.is_some_and(|frame| frame.checking) {
             shape = Some(Geometry {
                 kind: "box",

@@ -12,6 +12,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const SUFFIX: &str = ".screen.hmi.yml";
+const PROJECT_UPDATED: &str = "The project was updated. Inspect the saved files before retrying.";
 
 pub enum EditorCommand {
     /// Create or inspect a local editable project.
@@ -80,6 +81,7 @@ struct Report {
     data: Value,
     changed: Vec<String>,
     hash: Option<String>,
+    recovery: Option<&'static str>,
 }
 
 impl Report {
@@ -88,6 +90,26 @@ impl Report {
             diagnostics: vec![json!({"severity":"error","code":code,"message":message,
                 "screen":null,"item":null,"property":null,"value":null,"suggestion":null})],
             ..Self::default()
+        }
+    }
+
+    fn error(command: &str, error: &anyhow::Error, hash: Option<String>) -> Self {
+        let code = if command == "tia verify" {
+            "tia_verify_failed"
+        } else {
+            editor::error_code(error)
+        };
+        let message = match code {
+            "invalid_json" if command == "edit screen-file" => {
+                "Could not read the edit batch or the editor response as JSON.".to_owned()
+            }
+            "invalid_json" => "Could not read the edit batch or project data as JSON.".to_owned(),
+            "invalid_encoding" => "Editor inputs must be valid UTF-8.".to_owned(),
+            _ => format!("{error:#}"),
+        };
+        Self {
+            hash,
+            ..Self::failure(code, &message)
         }
     }
 
@@ -110,36 +132,47 @@ impl Report {
                     Some("createScreen" | "copyScreen" | "renameScreen" | "deleteScreen")
                 ) {
                     report.data["sourcePath"] = json!(plan.source_path);
-                } else if let Some(screen) =
-                    ops["screen"].as_str().and_then(|s| project.screen(s).ok())
-                {
-                    let stem = screen.source_path.trim_end_matches(SUFFIX);
-                    let prefix = format!("source/{stem}.screen.");
+                } else if plan.original_hash.is_some() {
+                    let screen =
+                        project.screen(ops["screen"].as_str().context("Missing screen name.")?)?;
                     report.data["requiresScreenReplacement"] = json!(
-                        !screen.draft && report.changed.iter().any(|p| p.starts_with(&prefix))
+                        !screen.draft && report.changed.iter().any(|path| screen.contains(path))
                     );
                 }
                 if !dry_run && !plan.changes.is_empty() {
-                    project.save(plan.changes)?;
+                    if let Err(error) = project.save(plan.changes) {
+                        return Ok(Self::error(
+                            "edit apply",
+                            &error,
+                            plan.original_hash.or(plan.hash),
+                        ));
+                    }
+                    report.recovery = Some(PROJECT_UPDATED);
                 }
             } else {
                 report.changed = plan.changes.into_keys().collect();
+                // ScreenPackage.WithEdits reports event changes before font
+                // changes. The fingerprint and publication use another order.
+                report.changed.sort_by_cached_key(|name| {
+                    let name = name.to_ascii_lowercase();
+                    [
+                        SUFFIX,
+                        ".screen.textlibrary.hmi.yml",
+                        ".screen.virtualeventmodule.hmi.js",
+                        ".screen.fontlibrary.hmi.yml",
+                        ".screen.virtualtriggermodule.hmi.js",
+                    ]
+                    .iter()
+                    .position(|suffix| name.ends_with(suffix))
+                    .unwrap_or(5)
+                });
+                if !dry_run {
+                    report.recovery = Some(
+                        "The edited copy was published. Inspect the destination before retrying.",
+                    );
+                }
             }
-            // The CLI reports edits in bridge order, which differs from fingerprint order.
-            report.changed.sort_by_cached_key(|name| {
-                let name = name.to_ascii_lowercase();
-                [
-                    SUFFIX,
-                    ".screen.textlibrary.hmi.yml",
-                    ".screen.virtualeventmodule.hmi.js",
-                    ".screen.fontlibrary.hmi.yml",
-                    ".screen.virtualtriggermodule.hmi.js",
-                ]
-                .iter()
-                .position(|suffix| name.ends_with(suffix))
-                .unwrap_or(5)
-            });
-            if let Some(preview) = plan.series_preview {
+            if let Some(preview) = plan.series_preview.filter(|v| !array(v).is_empty()) {
                 report.data["seriesPreview"] = preview;
             }
         }
@@ -148,11 +181,20 @@ impl Report {
     }
 }
 
+// EditorDiagnostic is shared by project commands, checks and standalone
+// screen edits. Include optional fields even when a planner leaves them out.
+fn editor_diagnostic(issue: &Value) -> Value {
+    json!({
+        "severity":issue["severity"],"code":issue["code"],"message":issue["message"],
+        "screen":issue["screen"],"item":issue["item"],"property":issue["property"],
+        "value":issue["value"],"suggestion":issue["suggestion"]
+    })
+}
+
 fn batch_json(path: &Path) -> Result<Value> {
     let bytes = batch::read(path)?;
-    Ok(serde_json::from_slice(
-        bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes),
-    )?)
+    let text = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
+    Ok(serde_json::from_str(text)?)
 }
 
 fn valid_batch(ops: &Value) -> bool {
@@ -177,24 +219,12 @@ impl EditorCommand {
             Self::Describe(_) => "describe item-type",
             Self::Tia(TiaCommand::Verify { .. }) => "tia verify",
         };
-        let report = self.execute(output_check).unwrap_or_else(|error| {
-            let code = if command == "tia verify" {
-                "tia_verify_failed"
-            } else {
-                editor::error_code(&error)
-            };
-            let message = match code {
-                "invalid_json" if command == "edit screen-file" => {
-                    "Could not read the edit batch or the editor response as JSON.".to_owned()
-                }
-                "invalid_json" => {
-                    "Could not read the edit batch or project data as JSON.".to_owned()
-                }
-                "invalid_encoding" => "Editor inputs must be valid UTF-8.".to_owned(),
-                _ => format!("{error:#}"),
-            };
-            Report::failure(code, &message)
-        });
+        let mut report = self
+            .execute(output_check)
+            .unwrap_or_else(|error| Report::error(command, &error, None));
+        if command != "tia verify" {
+            report.diagnostics = report.diagnostics.iter().map(editor_diagnostic).collect();
+        }
         let ok = if command == "tia verify" {
             report.diagnostics.is_empty()
         } else {
@@ -207,8 +237,17 @@ impl EditorCommand {
         if command != "edit screen-file" || !report.data.is_null() {
             response["data"] = report.data;
         }
-        write!(std::io::stdout().lock(), "{response}{EOL}")
-            .context("Could not write JSON result. Inspect saved files before retrying.")?;
+        if write!(std::io::stdout().lock(), "{response}{EOL}").is_err() {
+            // A pipe may already contain part of the JSON. Do not retry it.
+            let recovery = report
+                .recovery
+                .map_or_else(String::new, |hint| format!(" {hint}"));
+            let _ = write!(
+                std::io::stderr().lock(),
+                "Deifinu could not write the JSON result.{recovery}{EOL}"
+            );
+            return Ok(false);
+        }
         Ok(ok)
     }
 
@@ -218,6 +257,7 @@ impl EditorCommand {
             Self::Project(ProjectCommand::Create { project, from }) => {
                 output_check?;
                 report.data = editor::create_report(&project, from.as_deref())?;
+                report.recovery = Some(PROJECT_UPDATED);
             }
             Self::Project(ProjectCommand::Inspect {
                 project,
@@ -242,7 +282,7 @@ impl EditorCommand {
                 {
                     check_screen(&path, screen.as_deref())?
                 } else {
-                    Project::open(&path)?.check(screen.as_deref())?
+                    Project::check_at(&path, screen.as_deref())?
                 };
             }
             Self::Edit(EditCommand::Undo { project }) => {
@@ -250,6 +290,7 @@ impl EditorCommand {
                     .into_iter()
                     .filter(|p| p.starts_with("source/"))
                     .collect();
+                report.recovery = Some(PROJECT_UPDATED);
             }
             Self::Edit(EditCommand::Apply {
                 project,
@@ -264,12 +305,17 @@ impl EditorCommand {
                         "Supply an operations array and optionally a 64-digit hexadecimal expectHash.",
                     ));
                 }
-                return Report::from_plan(
-                    batch::apply(&project, &ops)?,
-                    Some(&project),
-                    dry_run,
-                    &ops,
-                );
+                let plan = match batch::apply_cli(&project, &ops) {
+                    Ok(plan) => plan,
+                    Err(failure) => {
+                        return Ok(Report::error(
+                            "edit apply",
+                            &failure.error,
+                            failure.original_hash,
+                        ));
+                    }
+                };
+                return Report::from_plan(plan, Some(&project), dry_run, &ops);
             }
             Self::Edit(EditCommand::ScreenFile {
                 source,
@@ -277,39 +323,7 @@ impl EditorCommand {
                 out,
                 dry_run,
             }) => {
-                let ops = batch_json(&ops)?;
-                if !valid_batch(&ops) || ops["screen"].as_str().is_none_or(|s| s.trim().is_empty())
-                {
-                    return Ok(Report::failure(
-                        "invalid_batch",
-                        "Supply a screen name, an operations array and optionally a 64-digit hexadecimal expectHash.",
-                    ));
-                }
-                if !source
-                    .to_string_lossy()
-                    .to_ascii_lowercase()
-                    .ends_with(SUFFIX)
-                {
-                    return Ok(Report::failure(
-                        "invalid_screen_file",
-                        "Choose a .screen.hmi.yml file.",
-                    ));
-                }
-                // Validate the batch first and preserve its hash if publication was refused.
-                let destination = if output_check.is_ok() {
-                    out.as_deref()
-                } else {
-                    None
-                };
-                let plan = batch::screen_file(&source, &ops, destination)?;
-                if plan.success()
-                    && let Err(error) = output_check
-                {
-                    let mut failure = Report::failure("file_error", &error.to_string());
-                    failure.hash = plan.original_hash;
-                    return Ok(failure);
-                }
-                return Report::from_plan(plan, None, dry_run, &ops);
+                return screen_file(&source, &ops, out.as_deref(), dry_run, output_check);
             }
             Self::Describe(DescribeCommand::ItemType { item_type }) => {
                 report.data = edits::catalogue(&item_type).cloned().unwrap_or_default();
@@ -328,8 +342,55 @@ impl EditorCommand {
     }
 }
 
+fn screen_file(
+    source: &Path,
+    batch_path: &Path,
+    out: Option<&Path>,
+    dry_run: bool,
+    output_check: Result<()>,
+) -> Result<Report> {
+    if !source
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .ends_with(SUFFIX)
+    {
+        return Ok(Report::failure(
+            "invalid_screen_file",
+            "Choose a .screen.hmi.yml file exported by TIA Portal.",
+        ));
+    }
+    let package = batch::Package::open(source)?;
+    let apply = || -> Result<Report> {
+        let ops = batch_json(batch_path)?;
+        if !valid_batch(&ops) || ops["screen"].as_str().is_none_or(|s| s.trim().is_empty()) {
+            let mut failed = Report::failure(
+                "invalid_batch",
+                "Supply a screen name, an operations array, and optionally a 64-digit hexadecimal expectHash.",
+            );
+            failed.hash = Some(package.fingerprint()?);
+            return Ok(failed);
+        }
+        // A stale or invalid edit takes precedence over an invalid destination.
+        let plan = package.edit(&ops, if output_check.is_ok() { out } else { None })?;
+        if plan.success() {
+            output_check?;
+        }
+        Report::from_plan(plan, None, dry_run, &ops)
+    };
+    match apply() {
+        Ok(report) => Ok(report),
+        Err(error) => Ok(Report::error(
+            "edit screen-file",
+            &error,
+            Some(package.fingerprint()?),
+        )),
+    }
+}
+
 fn check_screen(path: &Path, screen: Option<&str>) -> Result<Vec<Value>> {
     let path = std::path::absolute(path)?;
+    let bytes = batch::read(&path)?;
+    let source = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
     let mut retained = Vec::new();
     for item in std::fs::read_dir(path.parent().context("Missing screen directory.")?)? {
         let item = item?;
@@ -337,8 +398,6 @@ fn check_screen(path: &Path, screen: Option<&str>) -> Result<Vec<Value>> {
             retained.push(item.file_name().to_string_lossy().into_owned());
         }
     }
-    let bytes = batch::read(&path)?;
-    let source = std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))?;
     let request = json!([{"kind":"screen","files":{"source":source},"options":{"screen":screen,"retainedFiles":retained}}]);
     let response = edits::check_import(&request)?;
     Ok(response[0]
