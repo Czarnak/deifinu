@@ -35,7 +35,7 @@ impl Command {
             ) => check(registry),
             Self::Integration(Integration::Render { output, .. }) => {
                 check(output)?;
-                check(&output.with_extension("layout.json"))
+                check(&super::render::layout_path(output))
             }
             Self::Integration(
                 Integration::Plan { output, .. }

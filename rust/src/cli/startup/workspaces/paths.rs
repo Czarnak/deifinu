@@ -6,15 +6,38 @@ use std::path::{Component, Path};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_DEVICE, FILE_ATTRIBUTE_REPARSE_POINT,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    GetFileInformationByHandle,
+    FILE_TRAVERSE, GetFileInformationByHandle,
 };
+
+const UNSAFE_PATH: &str = "Expected a plain local application path.";
 
 pub(crate) fn plain(metadata: &Metadata) -> bool {
     metadata.file_attributes() & (FILE_ATTRIBUTE_DEVICE | FILE_ATTRIBUTE_REPARSE_POINT) == 0
 }
 
 fn unsafe_path() -> io::Error {
-    io::Error::other("Expected a plain local application path.")
+    io::Error::other(UNSAFE_PATH)
+}
+
+// Call only with all ancestors already pinned.
+pub(super) fn pin_child(dir: &Path) -> io::Result<File> {
+    // Metadata-only handles do not deny renames. Request traversal on each
+    // movable component without requiring directory listing rights on ancestors.
+    let access = if dir.parent().is_none() {
+        0
+    } else {
+        FILE_TRAVERSE
+    };
+    let handle = File::options()
+        .access_mode(access)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(dir)?;
+    let metadata = handle.metadata()?;
+    if !metadata.is_dir() || !plain(&metadata) {
+        return Err(io::Error::new(io::ErrorKind::NotADirectory, UNSAFE_PATH));
+    }
+    Ok(handle)
 }
 
 // Walk from the root, never through an unverified ancestor. Keeping these
@@ -25,27 +48,16 @@ pub(crate) fn pin_directory(path: &Path, create: bool) -> io::Result<Vec<File>> 
     }
     let mut pins = Vec::new();
     for dir in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
-        let open = || {
-            File::options()
-                .access_mode(0)
-                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                .open(dir)
-        };
-        let handle = match open() {
+        let handle = match pin_child(dir) {
             Err(e) if create && e.kind() == io::ErrorKind::NotFound => {
                 match fs::create_dir(dir) {
                     Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
                     result => result?,
                 }
-                open()?
+                pin_child(dir)?
             }
             result => result?,
         };
-        let metadata = handle.metadata()?;
-        if !metadata.is_dir() || !plain(&metadata) {
-            return Err(unsafe_path());
-        }
         pins.push(handle);
     }
     Ok(pins)

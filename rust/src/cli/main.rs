@@ -2,6 +2,7 @@ mod editor;
 mod faceplates;
 mod outputs;
 pub mod parser;
+mod render;
 #[cfg(windows)]
 mod startup;
 mod usage;
@@ -78,7 +79,7 @@ impl Command {
         let output_check = data_root.map_or(Ok(()), |root| self.check_outputs(root));
         let success = match self {
             Self::Doctor { json } => deifinu::doctor::run(json),
-            Self::Integration(operation) => return integration(operation, output_check),
+            Self::Integration(operation) => return integration(operation, output_check, data_root),
             Self::Vci(command) => command.run(output_check, data_root),
             Self::Graphics(Graphics::Probe { saved }) => vci::probe(&saved),
             Self::Faceplates(command) => command.run(output_check),
@@ -103,7 +104,11 @@ fn run(data_root: Option<&Path>) -> Result<u8> {
     command.run(data_root)
 }
 
-fn integration(command: Integration, output_check: Result<()>) -> Result<u8> {
+fn integration(
+    command: Integration,
+    output_check: Result<()>,
+    data_root: Option<&Path>,
+) -> Result<u8> {
     if let Err(error) = output_check {
         let report = match command {
             Integration::Bundle { options, .. } => {
@@ -133,13 +138,14 @@ fn integration(command: Integration, output_check: Result<()>) -> Result<u8> {
         Integration::Probe { allow: false, .. } => {
             "Error: probe-defaults creates and deletes a screen, which leaves the project modified. Run it only in a disposable project, and pass --allow-project-changes."
         }
-        Integration::Render { .. } => {
-            let report = render_error(
-                "renderer_unavailable",
-                "Run the CLI from a Deifinu installation with the desktop renderer.",
-            );
+        Integration::Render {
+            project,
+            screen,
+            output,
+        } => {
+            let report = render::run(&project, &screen, &output, data_root);
             write!(std::io::stdout().lock(), "{report}{}", usage::EOL)?;
-            return Ok(1);
+            return Ok(u8::from(report["ok"] != true));
         }
         _ => anyhow::bail!("This operation is unavailable in the offline CLI candidate."),
     };

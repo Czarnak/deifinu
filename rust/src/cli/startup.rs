@@ -3,7 +3,7 @@
 mod gate;
 mod log;
 mod paths;
-mod workspaces;
+pub(crate) mod workspaces;
 
 use std::path::PathBuf;
 
