@@ -1,0 +1,37 @@
+#Version: 2.0
+Screens:
+  Bench:
+    ObjectType: HmiScreen
+    Width: 300
+    Height: 480
+    Layers:
+      Layer_0:
+        ObjectType: HmiLayerPart
+        Items:
+          Plate:
+            ObjectType: HmiRectangle
+            Left: 5 # keep the original comment
+            Top: 5
+            Width: 294
+            Height: 476
+            BackColor: 0xFF2266AA
+          Spare:
+            ObjectType: HmiButton
+            Left: -120
+            Top: -50
+            Width: 80
+            Height: 30
+          Assembly:
+            ObjectType: HmiGroup
+            Left: 200
+            Top: 100
+            Width: 60
+            Height: 70
+            Items:
+              Indicator:
+                ObjectType: HmiRectangle
+                Left: -10
+                Top: 20
+                Width: 40
+                Height: 30
+                RotationAngle: 90

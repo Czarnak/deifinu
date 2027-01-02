@@ -1,18 +1,25 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { FitIcon } from "./Icons";
+import { useWorkspaceViewport } from "./useWorkspaceViewport";
+import { WorkspaceZoom } from "./WorkspaceZoom";
 import { strings } from "../strings";
 
 const text = strings.inspector.render;
 
-export function RenderViewport({ width, height, overlay, foreground, children }: {
+export function RenderViewport({ width, height, overlay, foreground, children,
+  showOutside = false, onShowOutsideChange }: {
   width: number;
   height: number;
+  showOutside?: boolean;
+  onShowOutsideChange?: (show: boolean) => void;
   overlay: ReactNode;
   foreground?: ReactNode;
   children: ReactNode;
 }) {
-  const frame = useRef<HTMLDivElement>(null);
+  const workspace = useWorkspaceViewport({ width, height, identity: "simulation", enabled: showOutside });
+  const { viewport: frame, stage, pixels } = workspace;
+  const normalScroll = useRef<{ left: number; top: number } | null>(null);
   const [zoom, setZoom] = useState<"fit" | "actual">("fit");
   const [fitScale, setFitScale] = useState(1);
   const [image, setImage] = useState<{ file: File; url: string } | null>(null);
@@ -21,9 +28,17 @@ export function RenderViewport({ width, height, overlay, foreground, children }:
   const [offsetX, setOffsetX] = useState(0);
   const [offsetY, setOffsetY] = useState(0);
 
+  useLayoutEffect(() => {
+    const scroll = normalScroll.current;
+    if (!showOutside && frame.current && scroll) {
+      frame.current.scrollTo?.(scroll);
+      normalScroll.current = null;
+    }
+  }, [frame, showOutside]);
+
   useEffect(() => {
     const element = frame.current;
-    if (!element || typeof ResizeObserver === "undefined") return;
+    if (!element || showOutside || typeof ResizeObserver === "undefined") return;
     const measure = () => {
       if (element.clientWidth === 0 || element.clientHeight === 0) return;
       setFitScale(Math.min(element.clientWidth / width, element.clientHeight / height, 1));
@@ -32,17 +47,19 @@ export function RenderViewport({ width, height, overlay, foreground, children }:
     observer.observe(element);
     measure();
     return () => observer.disconnect();
-  }, [width, height]);
+  }, [width, height, showOutside, frame]);
 
   useEffect(() => {
     if (image) return () => URL.revokeObjectURL(image.url);
   }, [image]);
 
   const activeImage = image && invalidImage !== image.file ? image : null;
-  const scale = zoom === "fit" ? fitScale : 1;
+  const scale = showOutside ? workspace.scale : zoom === "fit" ? fitScale : 1;
+  const extent = showOutside ? 3 : 1;
   return (
     <>
       <div className="screen-inspector__render-tools">
+        {showOutside ? <WorkspaceZoom view={workspace} /> :
         <div className="screen-inspector__zoom" role="group" aria-label={text.zoom}>
           <button type="button" aria-pressed={zoom === "fit"} onClick={() => setZoom("fit")}>
             <FitIcon size={14} />
@@ -51,7 +68,19 @@ export function RenderViewport({ width, height, overlay, foreground, children }:
           <button type="button" aria-pressed={zoom === "actual"} onClick={() => setZoom("actual")}>
             {text.actual}
           </button>
-        </div>
+        </div>}
+        {onShowOutsideChange && (
+          <label>
+            <input type="checkbox" checked={showOutside} onChange={(event) => {
+              const next = event.currentTarget.checked;
+              if (next && frame.current) {
+                normalScroll.current = { left: frame.current.scrollLeft, top: frame.current.scrollTop };
+              }
+              onShowOutsideChange(next);
+            }} />
+            Show outside screen
+          </label>
+        )}
         <label>
           {text.compare}
           <input
@@ -93,12 +122,20 @@ export function RenderViewport({ width, height, overlay, foreground, children }:
           </label>
         </div>
       )}
-      <div className="screen-inspector__render-frame" ref={frame}>
-        <div className="screen-inspector__render-size" style={{ width: width * scale, height: height * scale }}>
-          <div className="screen-inspector__render-pixels" style={{ width, height, transform: `scale(${scale})` }}>
+      <div className="screen-inspector__render-frame" ref={frame} data-show-outside={showOutside}
+        data-pan={workspace.panning} tabIndex={showOutside ? 0 : undefined}
+        {...(showOutside ? workspace.panProps : {})}>
+        <div className="screen-inspector__render-size" ref={stage}
+          style={{ width: width * extent * scale, height: height * extent * scale }}>
+          <div className="screen-inspector__render-pixels" ref={pixels} style={{
+            width, height, transform: `scale(${scale})`,
+            ...(showOutside && { left: width * scale, top: height * scale, outlineWidth: 1 / scale }),
+          }}>
             {activeImage && (
-              <img className="screen-inspector__screenshot" src={activeImage.url} alt=""
-                style={{ left: offsetX, top: offsetY }} onError={() => setInvalidImage(activeImage.file)} />
+              <div className="screen-inspector__comparison">
+                <img className="screen-inspector__screenshot" src={activeImage.url} alt=""
+                  style={{ left: offsetX, top: offsetY }} onError={() => setInvalidImage(activeImage.file)} />
+              </div>
             )}
             <div className="screen-inspector__render-content"
               style={activeImage ? { opacity: (100 - blend) / 100 } : undefined}>

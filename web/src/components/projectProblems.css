@@ -30,3 +30,27 @@
 .project-problems__warning {
   color: var(--warn);
 }
+
+.project-problems__info {
+  color: var(--accent-text);
+}
+
+.project-problems__boundaries summary {
+  cursor: pointer;
+  padding-block: 0.5rem;
+  font-weight: 600;
+}
+
+.project-problems__boundaries details {
+  border-top: 1px solid var(--border);
+  margin-inline-start: 0.6rem;
+}
+
+.project-problems__boundaries small {
+  display: block;
+  font-weight: 400;
+}
+
+.project-problems__boundaries button {
+  margin-block-start: 0.35rem;
+}

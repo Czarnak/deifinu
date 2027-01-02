@@ -329,7 +329,8 @@ public static class VciScreenProjector
         IReadOnlyList<VciScreenPoint>? points = null;
         if (kind != "ellipse")
         {
-            var start = Number(data, "StartAngle") ?? 0;
+            // Same measured default as the web screen projector for arcs and segments.
+            var start = Number(data, "StartAngle") ?? 270;
             var range = Math.Clamp(Number(data, "AngleRange") ?? 90, -360, 360);
             var samples = EllipsePoints(x, y, rx, ry, start, range);
             points = kind == "polygon" ? [new(x, y), .. samples] : samples;

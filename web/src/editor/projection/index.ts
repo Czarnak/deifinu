@@ -2,7 +2,7 @@ import { isMap, type YAMLMap } from "yaml";
 import type { FaceplateResolution, ScreenGeometry, ScreenNode, ScreenView } from "../../generated/types";
 import { companionDiagnostics, type ScreenCompanions } from "./companions";
 import { hasDedicatedGeometry, identity, localGeometry, rotate, screenGeometry, translate, type Transform } from "./geometry";
-import { mappingAt, numericAt, parseSimaticMapping, properties, scalar, scalarAt } from "./yaml";
+import { mappingAt, numericAt, parseBoundedMapping, parseSimaticMapping, properties, scalar, scalarAt } from "./yaml";
 
 export type { ScreenCompanions } from "./companions";
 
@@ -34,9 +34,20 @@ export function projectVciScreen(input: VciScreenProjectionInput): ScreenView {
   if (screens?.items.length !== 1 || !screenName || !isMap(screen)) {
     throw new Error(`Expected one named screen in ${input.sourcePath}.`);
   }
+  return projectScreen(input, screenName, screen, false);
+}
 
+/** Preserve the named-screen contract of editScreen, independently of VCI bundle intake. */
+export function projectEditedGeometry(source: string, screenName: string): ScreenView {
+  const screen = mappingAt(parseBoundedMapping(source), "Screens")?.get(screenName, true);
+  if (!isMap(screen)) throw new Error("Missing screen in edit batch.");
+  return projectScreen({ sourcePath: "", source }, screenName, screen, true);
+}
+
+function projectScreen(input: VciScreenProjectionInput, screenName: string, screen: YAMLMap, checking: boolean): ScreenView {
   const diagnostics: string[] = [];
   const unknownTypes = new Set<string>();
+  const frame = { width: numericAt(screen, "Width") ?? 0, height: numericAt(screen, "Height") ?? 0 };
   let nextId = 0;
 
   function node(
@@ -52,10 +63,18 @@ export function projectVciScreen(input: VciScreenProjectionInput): ScreenView {
     let transform = parentTransform;
     let geometry: ScreenGeometry | null = null;
     if (kind === "group" || kind === "item") {
-      const local = localGeometry(data, objectType);
+      // Check even the known minimum extent of an incomplete box. Never publish
+      // a fabricated wireframe or use it for an automatic import repair.
+      const local = localGeometry(data, objectType) ?? (checking ? {
+        kind: "box" as const, points: null,
+        x: numericAt(data, "Left") ?? numericAt(data, "CenterX") ?? 0,
+        y: numericAt(data, "Top") ?? numericAt(data, "CenterY") ?? 0,
+        width: Math.max(0, numericAt(data, "Width") ?? 0),
+        height: Math.max(0, numericAt(data, "Height") ?? 0),
+      } : null);
       if (local) {
         transform = rotate(parentTransform, data, local);
-        geometry = screenGeometry(local, transform);
+        geometry = screenGeometry(local, transform, frame);
       }
       if (!hasDedicatedGeometry(objectType) && !unknownTypes.has(objectType)) {
         unknownTypes.add(objectType);

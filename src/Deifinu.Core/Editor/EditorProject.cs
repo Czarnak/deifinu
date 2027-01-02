@@ -246,6 +246,12 @@ internal sealed class EditorProject(
 
     public static EditorProject Create(string destinationPath, string? inputPath)
     {
+        using var intake = PrepareIntake(destinationPath, inputPath);
+        return intake.Publish(new Dictionary<string, byte[]>());
+    }
+
+    public static EditorProjectIntake PrepareIntake(string destinationPath, string? inputPath)
+    {
         var destination = EditorProjectPaths.FullPath(destinationPath);
         if (
             !destination.EndsWith(".deifinu", StringComparison.OrdinalIgnoreCase)
@@ -273,16 +279,19 @@ internal sealed class EditorProject(
         try
         {
             var stagedProject = Path.Combine(stage.FullName, "project.deifinu");
+            var bundle = input is not null && File.Exists(EditorProjectPaths.Resolve(input, ManifestFile));
+            IReadOnlySet<string>? workspacePaths = null;
             if (input is null)
             {
                 CreateEmptyBundle(stagedProject, Path.GetFileNameWithoutExtension(destination));
             }
-            else if (File.Exists(EditorProjectPaths.Resolve(input, ManifestFile)))
+            else if (bundle)
             {
                 CopyBundle(input, stagedProject);
             }
             else
             {
+                workspacePaths = EditorProjectIntake.WorkspacePaths(input).ToHashSet(StringComparer.Ordinal);
                 var export = VciSessionDocument.Read(input);
                 export.Write(
                     stagedProject,
@@ -304,25 +313,17 @@ internal sealed class EditorProject(
             Directory.CreateDirectory(project.Resolve(".editor"));
             var metadata = JsonSerializer.SerializeToUtf8Bytes(new Metadata(1, baseline), Json);
             File.WriteAllBytes(project.Resolve(MetadataFile), metadata);
-            Directory.Move(stagedProject, destination);
-            return new(
-                destination,
-                project.Name,
-                project.CloneManifest(),
-                project.ManifestBytes,
-                project.Screens,
-                project.SourceFiles,
-                baseline,
-                [],
-                metadata
-            );
+            return new EditorProjectIntake(stage, Open(stagedProject), destination, input, workspacePaths);
         }
-        finally
+        catch
         {
-            // This stage was created beside the requested destination and contains only our copy.
             stage.Delete(recursive: true);
+            throw;
         }
     }
+
+    internal EditorProject AtRoot(string destination) =>
+        new(destination, Name, CloneManifest(), ManifestBytes, Screens, SourceFiles, Baseline, Drafts, MetadataBytes);
 
     public static string HashFile(string path)
     {
@@ -545,7 +546,7 @@ internal sealed class EditorProject(
         }
     }
 
-    private static IEnumerable<string> EnumerateBundleEntries(EditorProject bundle)
+    internal static IEnumerable<string> EnumerateBundleEntries(EditorProject bundle)
     {
         yield return ManifestFile;
         foreach (var path in ReferencedEntries(bundle))

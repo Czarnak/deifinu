@@ -107,6 +107,10 @@ export async function browserProjectFromEntries(entries: readonly BundleEntry[])
     const bytes = await readBytes();
     files.push({ path: relative, version: await projectVersion(bytes), size: bytes.byteLength, readBytes });
   }
+  return portableProjectSnapshot(files);
+}
+
+export async function portableProjectSnapshot(files: readonly ProjectFile[]): Promise<ProjectSnapshot> {
   const name = await projectName(files);
   const versions = files.map(({ path, version }) => `${path}\t${version}`).sort().join("\n");
   return { name, recoveryKey: `portable:${await projectVersion(encoder.encode(versions))}`, files };

@@ -49,6 +49,30 @@ or the open desktop draft may have changed. Check the destination, inspect the s
 review the draft with the operator before retrying. Never repeat an edit or undo automatically
 after a missing or incomplete reply.
 
+### Review coordinates after project creation
+
+For a screen of width W and height H, the fixed editing workspace spans X from −W to 2W
+and Y from −H to 2H. The screen starts at (0, 0). An object can cross any screen edge
+or sit entirely outside it. Its full bounds must fit the workspace, including rotated
+geometry and group members. For example, on a 640 px wide screen a 40 px wide unrotated
+button can have `Left` from −640 to 1240 inclusive.
+
+`project create --from` moves objects beyond the workspace into range in the editable
+copy. Groups move together. The original source stays in the baseline, so `diff` can
+show changes before your first edit. Creation has no undo batch. Inspect the new project
+for the current screen hash.
+
+When positions change, the creation reply includes `data.workspaceAdjustments`. Each
+entry identifies `sourcePath` (relative to `source/`), `screen`, `layer` and `item`.
+`before` and `after` give screen-space bounds in pixels (`x`, `y`, `width`, `height`).
+`sides` lists the exceeded workspace edges. Check `becameVisible` for newly visible
+objects and `overlaps` for possible new bounding-box overlaps with other top-level
+objects. The field `data.workspaceAdjustments` is absent when nothing moved.
+
+If a required move is unsafe, for example because the object is too large or its position
+is dynamic, `workspace_intake_failed` stops creation before publication. Review the
+identified source and correct it before retrying.
+
 ### Guard a screen edit with `expectHash`
 
 The screen hash covers the exact bytes of the screen YAML, text library, font library, event module
@@ -99,6 +123,13 @@ Use integer pixel values for `moveItem`, `moveItemBy` and geometry fields in `se
 The result must fit a signed 32-bit coordinate, including the center calculated from a
 shape’s origin and radius. A move can leave a dynamically controlled axis unchanged.
 To change it, edit its binding. A rejected coordinate cancels the entire batch.
+
+Deifinu checks the final positions in the batch. A new or changed object beyond the workspace
+causes `workspace_limit` and rejects the whole batch. Exact coordinates are never silently
+adjusted during edits. You can edit unrelated objects in an older project while an existing
+outlier keeps its identity and geometry. Bring it inside the workspace before using
+`copyScreen`. If you receive `workspace_geometry_unavailable`, check the screen source
+and dimensions before retrying.
 
 Use `setEvent` with an `action` such as `{"kind":"changeScreen","screen":"Overview"}` or
 `{"kind":"setTag","tag":"PumpEnabled","value":true}`. The tag must be captured on the screen's HMI

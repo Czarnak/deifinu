@@ -10,6 +10,9 @@ import {
 } from "../editor/projectScreenLifecycle";
 import type { ProjectScreenCommand } from "../editor/projectScreens";
 import type { ScreenEditOperation } from "../editor/screenEdits";
+import { authoredSize } from "../editor/workspaceGeometry";
+import { screenFindings, type WorkspaceFinding } from "../editor/workspaceFindings";
+import { BoundaryDetail, BoundaryMarker } from "./BoundaryDetail";
 import type { ScreenView } from "../generated/types";
 import type { RenderPoint } from "../render/normalize";
 import { parseColor } from "../render/normalize/values";
@@ -27,7 +30,7 @@ import { ProjectScriptEditor } from "./ProjectScriptEditor";
 import { ProjectSeriesEditor } from "./ProjectSeriesEditor";
 import { ProjectTextFontEditor } from "./ProjectTextFontEditor";
 import {
-  canArrangeObject, createPlacement, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools,
+  canArrangeObject, constrainPlacement, createPlacement, placeObject, projectObjects, ProjectObjectSettings, ProjectObjectTools,
   QUICK_INSERT_TYPES, resolveDroppedPlacement, setComponentDragData,
   type DroppedComponent, type EditorObject, type Placement, type RegistryFaceplateOption,
 } from "./ProjectObjectTools";
@@ -57,6 +60,7 @@ interface ScreenEditorProps {
     name: string,
     layer: string,
     point: RenderPoint,
+    exact: boolean,
     onDone?: () => void,
   ) => void) | undefined;
   onSetFaceplateType?: ((
@@ -84,6 +88,12 @@ type ClipboardOperation = Extract<ScreenEditOperation, { op: "pasteItems" }>;
 interface ScreenClipboard {
   device: string;
   data: ClipboardOperation["clipboard"];
+}
+
+const ambiguousName = "Ambiguous target. More than one object has this name in the same layer.";
+
+function itemKey({ layer, item }: EditorItemTarget): string {
+  return JSON.stringify([layer, item]);
 }
 
 function sameItem(left: EditorItemTarget, right: EditorItemTarget): boolean {
@@ -231,6 +241,8 @@ export function ProjectScreenEditor({
   const [leftTab, setLeftTab] = useState<LeftTab>("components");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("design");
   const [objectQuery, setObjectQuery] = useState("");
+  const [boundaryFilter, setBoundaryFilter] = useState<WorkspaceFinding["state"] | "all">("all");
+  const [showBoundaries, setShowBoundaries] = useState(false);
   const nameInput = useRef<HTMLInputElement>(null);
   const toolboxSearch = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLDivElement>(null);
@@ -244,22 +256,29 @@ export function ProjectScreenEditor({
   const [snap, setSnap] = useState(true);
   const [lastJump, setLastJump] = useState<ResourceJump>();
   const destination = useRef<HTMLButtonElement>(null);
+  const reveal = useRef<(items: readonly EditorItemTarget[]) => boolean>(null);
   // Apply the jump once. A later selection or edit stays under the user's control.
   if (resourceJump !== lastJump) {
     setLastJump(resourceJump);
-    if (resourceJump?.panel === "edit") {
+    if (resourceJump?.panel === "edit" && resourceJump.viewPath === selected) {
       setLeftTab("layers");
       setInspectorTab("design");
       setForm(null);
       setPlacement(null);
       setPointMode(null);
       setObjectQuery("");
+      setBoundaryFilter("all");
       setSelection(resourceJump.object ? { viewPath: resourceJump.viewPath, items: [resourceJump.object] } : null);
     }
   }
   useEffect(() => {
-    if (resourceJump?.panel === "edit") destination.current?.focus();
-  }, [resourceJump]);
+    if (resourceJump?.panel !== "edit" || resourceJump.viewPath !== selected) return;
+    destination.current?.focus();
+    const item = resourceJump.object;
+    if (!item || typeof requestAnimationFrame === "undefined") return;
+    const frame = requestAnimationFrame(() => showObjects([item]));
+    return () => cancelAnimationFrame(frame);
+  }, [resourceJump, selected]);
   const { screens, target, scene } = useMemo(() => {
     const screens = bundle.screens.flatMap((screen, index): ScreenSelection[] => {
       const viewPath = bundle.manifest.contents.screens[index];
@@ -274,14 +293,24 @@ export function ProjectScreenEditor({
     if (!target) throw new Error("Choose a screen before previewing a series.");
     return onPreviewSeries(target, operation);
   }, [target, onPreviewSeries]);
-  const objects = target ? projectObjects(target.screen) : [];
+  const objects = useMemo(() => target ? projectObjects(target.screen) : [], [target]);
+  const byTarget = useMemo(() => {
+    const entries = new Map<string, typeof objects[number] | null>();
+    for (const entry of objects) {
+      const key = itemKey(entry.target);
+      entries.set(key, entries.has(key) ? null : entry);
+    }
+    return entries;
+  }, [objects]);
+  const isAmbiguous = (item: EditorItemTarget) => byTarget.get(itemKey(item)) === null;
+  const findings = useMemo(() => target ? screenFindings(target.screen) : [], [target]);
+  const byNode = useMemo(() => new Map(findings.map((row) => [row.nodeId, row])), [findings]);
   const normalizedObjectQuery = objectQuery.trim().toLowerCase();
-  const visibleObjects = normalizedObjectQuery
-    ? objects.filter(({ node, target: item }) =>
-      item.item.toLowerCase().includes(normalizedObjectQuery)
+  const visibleObjects = objects.filter(({ node, target: item }) =>
+    (boundaryFilter === "all" || byNode.get(node.id)?.state === boundaryFilter) &&
+    (!normalizedObjectQuery || item.item.toLowerCase().includes(normalizedObjectQuery)
       || node.objectType.toLowerCase().includes(normalizedObjectQuery)
-      || item.layer.toLowerCase().includes(normalizedObjectQuery))
-    : objects;
+      || item.layer.toLowerCase().includes(normalizedObjectQuery)));
   const updatedObjects = new Set<string>();
   if (target && external?.length) {
     const parents = new Map<string, readonly string[]>();
@@ -294,10 +323,11 @@ export function ProjectScreenEditor({
   }
   const selectedObjects = selection?.viewPath === target?.viewPath
     ? (selection?.items ?? []).flatMap((item) => {
-      const object = objects.find((candidate) => sameItem(candidate.target, item));
+      const object = byTarget.get(itemKey(item));
       return object ? [object] : [];
     }) : [];
   const object = selectedObjects.length === 1 ? selectedObjects[0] : undefined;
+  const finding = object && byNode.get(object.node.id);
   const selectedItems = selectedObjects.map(({ target }) => target);
   const tool = placement?.viewPath === target?.viewPath ? placement?.tool : undefined;
   const pointEditing = pointMode && object && pointMode.viewPath === target?.viewPath && sameItem(pointMode.item, object.target);
@@ -336,6 +366,12 @@ export function ProjectScreenEditor({
   }
 
   function selectObject(item: EditorItemTarget | null, extend = false): void {
+    setArrangeError("");
+    if (item && isAmbiguous(item)) {
+      setSelection(null);
+      setArrangeError(ambiguousName);
+      return;
+    }
     if (!target || !item) {
       setSelection(null);
       return;
@@ -350,22 +386,34 @@ export function ProjectScreenEditor({
   }
 
   function focusCanvas(): void {
-    canvas.current?.querySelector<HTMLElement>("[data-project-canvas]")?.focus();
+    canvas.current?.querySelector<HTMLElement>("[data-project-canvas]")?.focus({ preventScroll: true });
   }
 
-  function place(placementTool: Placement, point: RenderPoint): void {
+  function showObjects(items: readonly EditorItemTarget[]): void {
+    setArrangeError(reveal.current?.(items) ? "" :
+      "Cannot show this selection. Its bounds are unknown or outside the editing workspace.");
+  }
+
+  function place(placementTool: Placement, point: RenderPoint, exact = false): void {
     if (!target) return;
+    setArrangeError("");
     const onDone = () => {
       setPlacement(null);
       selectObject({ item: placementTool.name, layer: placementTool.layer || "Layer_0" });
       focusCanvas();
     };
     if (placementTool.registryFaceplate && onPlaceRegistryFaceplate) {
-      onPlaceRegistryFaceplate(target, placementTool.registryFaceplate, placementTool.name, placementTool.layer, point, onDone);
+      onPlaceRegistryFaceplate(target, placementTool.registryFaceplate, placementTool.name, placementTool.layer, point, exact, onDone);
       return;
     }
     const operations: ScreenEditOperation[] = target.screen.root.children.length ? [] : [{ op: "createLayer", index: 0 }];
-    operations.push(placeObject(placementTool, point));
+    // Let batch validation reject exact requests without substituting a different anchor.
+    const position = exact ? point : constrainPlacement(placementTool, point, authoredSize(target.screen));
+    if (!position) {
+      setArrangeError("The object does not fit in the editing workspace.");
+      return;
+    }
+    operations.push(placeObject(placementTool, position));
     onEdit(target, operations, onDone);
   }
 
@@ -601,8 +649,19 @@ export function ProjectScreenEditor({
 
               <div className="project-editor__objects-header">
                 <h3 id="project-object-list">Objects</h3>
-                <span className="muted project-editor__count">{objects.length}</span>
+                <span className="muted project-editor__count">
+                  {visibleObjects.length !== objects.length && `${visibleObjects.length} / `}{objects.length}
+                </span>
               </div>
+              {objects.length > 0 && (
+                <select aria-label="Boundary filter" value={boundaryFilter}
+                  onChange={(event) => setBoundaryFilter(event.currentTarget.value as typeof boundaryFilter)}>
+                  <option value="all">All objects</option>
+                  <option value="clipped">Clipped</option>
+                  <option value="outside">Off-screen</option>
+                  <option value="beyond">Outside workspace</option>
+                </select>
+              )}
               {objects.length > 0 && (
                 <div className="project-toolbox__search">
                   <SearchIcon size={14} className="project-toolbox__search-icon" />
@@ -619,13 +678,17 @@ export function ProjectScreenEditor({
                 <ul className="project-editor__screens project-editor__objects" aria-labelledby="project-object-list">
                   {visibleObjects.map(({ node, target: item, depth }) => (
                     <li key={node.id} style={{ marginInlineStart: `${depth * 0.6}rem` }}>
-                      <button type="button" disabled={disabled} aria-pressed={selectedItems.some((entry) => sameItem(entry, item))}
+                      <button type="button" disabled={disabled || isAmbiguous(item)}
+                        aria-pressed={selectedItems.some((entry) => sameItem(entry, item))}
                         ref={resourceJump?.panel === "edit" && resourceJump.viewPath === target?.viewPath &&
                           resourceJump.object && sameItem(resourceJump.object, item) ? destination : undefined}
-                        title={`${item.layer} · ${node.objectType}`}
+                        title={isAmbiguous(item) ? ambiguousName : byNode.get(node.id)?.message ?? `${item.layer} · ${node.objectType}`}
+                        aria-description={isAmbiguous(item) ? ambiguousName : byNode.get(node.id)?.message}
+                        onDoubleClick={() => { selectObject(item); showObjects([item]); focusCanvas(); }}
                         onClick={(event) => { selectObject(item, event.shiftKey); focusCanvas(); }}>
                         <ItemTypeIcon type={node.objectType} size={14} className="project-editor__object-icon" />
                         <span className="project-editor__item-name">{item.item}</span>
+                        <BoundaryMarker finding={byNode.get(node.id)} />
                         {updatedObjects.has(node.id) && <small className="project-agent-change">Agent edit</small>}
                       </button>
                     </li>
@@ -691,8 +754,12 @@ export function ProjectScreenEditor({
             <ProjectObjectCanvas
               key={target.viewPath}
               scene={scene}
+              revealRef={reveal}
+              findings={findings}
+              showBoundaries={showBoundaries}
               selected={selectedItems}
               select={selectObject}
+              isAmbiguous={isAmbiguous}
               edit={(operations) => onEdit(target, operations)}
               grid={grid}
               snap={snap}
@@ -704,6 +771,15 @@ export function ProjectScreenEditor({
               editPoints={Boolean(pointEditing)}
               toolbarSlot={(
                 <>
+                  <button type="button" className="btn-secondary" disabled={!selectedItems.length}
+                    onClick={() => { showObjects(selectedItems); focusCanvas(); }}>
+                    Show selected
+                  </button>
+                  <label className="project-editor__toolbar-check">
+                    <input type="checkbox" checked={showBoundaries}
+                      onChange={(event) => setShowBoundaries(event.currentTarget.checked)} />
+                    Boundary overlay
+                  </label>
                   <label className="project-editor__toolbar-check">
                     <input type="checkbox" checked={snap} onChange={(event) => setSnap(event.currentTarget.checked)} />
                     Snap
@@ -737,6 +813,7 @@ export function ProjectScreenEditor({
         {target ? (
           selectedObjects.length === 0 ? (
             <div className="project-editor__inspector-scroll">
+              {arrangeError && <p role="alert" className="alert">{arrangeError}</p>}
               <div className="project-editor__inspector-header">
                 <span className="project-editor__inspector-icon" aria-hidden="true">
                   <SettingsIcon size={16} />
@@ -902,6 +979,12 @@ export function ProjectScreenEditor({
 
               <div className="project-editor__inspector-scroll">
                 {arrangeError && <p role="alert" className="alert">{arrangeError}</p>}
+                <BoundaryDetail finding={finding} disabled={disabled}
+                  onReveal={() => { showObjects(selectedItems); focusCanvas(); }}
+                  onRepair={(operation) => {
+                    setArrangeError("");
+                    onEdit(target, [operation], focusCanvas);
+                  }} />
 
                 {activeInspectorTab === "design" && (
                   <div role="tabpanel" id="inspector-panel-design" aria-labelledby="inspector-tab-design">

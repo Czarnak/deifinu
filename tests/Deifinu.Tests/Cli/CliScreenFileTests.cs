@@ -161,6 +161,29 @@ public sealed class CliScreenFileTests : IDisposable
     }
 
     [Fact]
+    public async Task OversizedFinalResizePublishesNeitherScreenNorTextChanges()
+    {
+        var (input, library, ops, destination) = Prepare(
+            """
+            {"screen":"Test","operations":[
+              {"op":"setScreenProperties","width":100,"height":100},
+              {"op":"setText","item":"Button","language":"pl-PL","text":"Start"},
+              {"op":"moveItem","item":"Button","left":-100},
+              {"op":"resizeItem","item":"Button","width":301,"height":40}
+            ]}
+            """
+        );
+
+        using var report = await Run(1, input, "--ops", ops, "--out", destination);
+
+        Assert.Equal("workspace_limit", ErrorCode(report));
+        Assert.Empty(report.RootElement.GetProperty("changed").EnumerateArray());
+        Assert.False(Directory.Exists(destination));
+        Assert.Equal(Utf8WithBom(Source), File.ReadAllBytes(input));
+        Assert.Equal(Encoding.UTF8.GetBytes(TextLibrary), File.ReadAllBytes(library));
+    }
+
+    [Fact]
     public async Task StaleHashFailsWithoutAnOutputDirectory()
     {
         var (input, _, ops, destination) = Prepare(

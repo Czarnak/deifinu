@@ -1,5 +1,6 @@
 import { changeScreenIdentity } from "./screenIdentity";
 import type { ScreenEditDiagnostic } from "./screenEdits";
+import { workspaceProblems } from "./workspaceValidation";
 
 export const screenSuffix = ".screen.hmi.yml";
 export const screenTextSuffix = ".screen.TextLibrary.hmi.yml";
@@ -308,6 +309,10 @@ export function completeProjectScreenChange(
   }
 
   if (name !== null && edited) {
+    if (op === "copyScreen") {
+      plan.diagnostics = plan.diagnostics.concat(workspaceProblems(edited.source, name));
+      if (plan.diagnostics.some(({ severity }) => severity === "error")) return plan;
+    }
     const directory = selectDirectory(inventory, command, previous);
     const stem = directory ? `${directory}/${name}` : name;
     plan.sourcePath = stem + screenSuffix;

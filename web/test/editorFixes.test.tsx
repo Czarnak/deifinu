@@ -274,6 +274,27 @@ describe("HmiScreenWindow target Screen picker", () => {
     return { container, inspector, emitted, render, selectObject, dispose: () => { root.unmount(); container.remove(); } };
   }
 
+  it("keeps both duplicate targets unavailable in the object list", async () => {
+    const { container, inspector, selectObject, dispose } = await renderInspector((bundle) => {
+      const layer = bundle.screens[0]!.root.children[0]!;
+      const win = layer.children[0]!;
+      const box = layer.children[1]!;
+      box.children.push({ ...win, id: "another-window" });
+    });
+    try {
+      const windows = [...container.querySelectorAll<HTMLButtonElement>(".project-editor__objects button")]
+        .filter((button) => button.textContent?.includes("Win"));
+      expect(windows).toHaveLength(2);
+      expect(windows.every((button) => button.disabled && /ambiguous/i.test(button.title))).toBe(true);
+      selectObject("Box");
+      expect(inspector.textContent).not.toContain("Screen settings");
+      const shape = container.querySelector<HTMLElement>("[data-render-item]")!;
+      flushSync(() => shape.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerId: 1, button: 0 })));
+      expect(inspector.textContent).toContain("Ambiguous target");
+      expect(inspector.textContent).toContain("Screen settings");
+    } finally { dispose(); }
+  });
+
   it("keeps the target above the tabs and applies a same-device screen immediately", async () => {
     const { inspector, emitted, render, selectObject, dispose } = await renderInspector();
     try {

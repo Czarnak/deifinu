@@ -1,0 +1,33 @@
+#Version: 2.0
+Screens:
+  Desk:
+    ObjectType: HmiScreen
+    Width: 900
+    Height: 600
+    ScriptModules:
+      VirtualEventModule:
+        ObjectType: HmiScriptModule
+        ScriptFile: Desk.screen.VirtualEventModule.hmi.js
+    Layers:
+      Layer_0:
+        ObjectType: HmiLayerPart
+        Items:
+          Preview:
+            ObjectType: HmiScreenWindow
+            Screen: Bench
+            Left: 20
+            Top: 10
+            Width: 300
+            Height: 480
+          OpenPanel:
+            ObjectType: HmiButton
+            Left: 360
+            Top: 40
+            Width: 120
+            Height: 60
+            EventHandlers:
+              Press:
+                ObjectType: HmiScriptEventHandler
+                EventName: Down
+                Type: Script
+                Script: VirtualEventModule.ShowPanel

@@ -21,6 +21,7 @@ public sealed record EditorDesktopOptions(
 )
 {
     internal TimeSpan LiveBatchTimeout { get; init; } = TimeSpan.FromSeconds(35);
+    internal TimeSpan IntakeTimeout { get; init; } = TimeSpan.FromMinutes(2);
 }
 
 public sealed record EditorImportReview(
@@ -53,12 +54,18 @@ internal sealed partial class EditorProjectBridge : IDisposable
 
     public static bool Handles(string method) =>
         method is OpenMethod or CreateMethod or ReadMethod or SaveMethod
+        || method is ReadIntakeMethod or PublishIntakeMethod or CancelIntakeMethod
         || method is ReloadMethod or AcceptReloadMethod or CloseMethod
         || method is SetLiveLinkMethod or LiveLinkResultMethod
         || IsImportPlanMethod(method)
         || method is PickImportComparisonMethod or ReadImportComparisonMethod;
 
-    public RpcResponse Handle(RpcRequest request, Func<Action?> reserveBatch, TiaLiveBridge? tia = null)
+    public RpcResponse Handle(
+        RpcRequest request,
+        Func<Action?> reserveBatch,
+        Action<Guid> trackIntake,
+        TiaLiveBridge? tia = null
+    )
     {
         try
         {
@@ -67,7 +74,10 @@ internal sealed partial class EditorProjectBridge : IDisposable
                 request.Method switch
                 {
                     OpenMethod => new { Project = Open(request) },
-                    CreateMethod => new { Project = Create(request) },
+                    CreateMethod => Create(request, trackIntake),
+                    ReadIntakeMethod => ReadIntake(request, trackIntake),
+                    PublishIntakeMethod => new { Project = PublishIntake(request) },
+                    CancelIntakeMethod => CancelIntake(request),
                     ReadMethod => Read(request),
                     SaveMethod => new { Project = Save(request) },
                     ReloadMethod => new { Project = Reload(request) },
@@ -112,12 +122,15 @@ internal sealed partial class EditorProjectBridge : IDisposable
             throw Invalid("Opening a project uses the native folder picker.");
         }
 
+        DiscardIntake();
         var path = _options.PickProject();
         return path is null ? null : Publish(EditorProjectSnapshot.Open(path));
     }
 
-    private object? Create(RpcRequest request)
+    private object Create(RpcRequest request, Action<Guid> trackIntake)
     {
+        DiscardIntake();
+        var cancelled = new { Project = (object?)null };
         string? input = null;
         if (request.Params is not null)
         {
@@ -131,10 +144,13 @@ internal sealed partial class EditorProjectBridge : IDisposable
             }
             if (fromBundle.GetBoolean())
             {
+                if (!parameters.TryGetProperty("workspaceIntake", out var intake)
+                    || intake.ValueKind != JsonValueKind.True)
+                    throw Invalid("Creating an editable project from a bundle requires the workspace planner.");
                 input = _options.PickInput();
                 if (input is null)
                 {
-                    return null;
+                    return cancelled;
                 }
             }
         }
@@ -142,15 +158,18 @@ internal sealed partial class EditorProjectBridge : IDisposable
         var path = _options.PickNewProject();
         if (path is null)
         {
-            return null;
+            return cancelled;
         }
         if (_workspaces.IsInternalDestination(path))
         {
             throw Invalid("Choose a project folder outside Deifinu's temporary workspace.");
         }
 
-        EditorProject.Create(path, input);
-        return Publish(EditorProjectSnapshot.Open(path));
+        if (input is not null)
+            return PrepareIntake(path, input, trackIntake);
+
+        EditorProject.Create(path, null);
+        return new { Project = Publish(EditorProjectSnapshot.Open(path)) };
     }
 
     private object Read(RpcRequest request)
@@ -179,13 +198,17 @@ internal sealed partial class EditorProjectBridge : IDisposable
                 Snapshot = current.Snapshot.Save(changes),
             };
             _session = saved;
+            DiscardIntake();
             _refreshCandidate = null;
             _importTarget = null;
             return Describe(saved);
         }
     }
 
-    private static Dictionary<string, byte[]?> ReadChanges(JsonElement parameters)
+    private static Dictionary<string, byte[]?> ReadChanges(
+        JsonElement parameters,
+        IReadOnlySet<string>? intakeSources = null
+    )
     {
         if (
             !parameters.TryGetProperty("changes", out var input)
@@ -197,6 +220,7 @@ internal sealed partial class EditorProjectBridge : IDisposable
 
         var files = new Dictionary<string, byte[]?>(StringComparer.Ordinal);
         var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var remaining = 64 * 1024 * 1024;
         foreach (var item in input.EnumerateArray())
         {
             var path = RequireString(item, "path");
@@ -206,22 +230,27 @@ internal sealed partial class EditorProjectBridge : IDisposable
                     "Each changed file needs a distinct path and its replacement content."
                 );
             }
+            if (intakeSources is not null && (!intakeSources.Contains(path) || content.ValueKind == JsonValueKind.Null))
+                throw Invalid("Only listed screen sources can be replaced during project creation.");
             if (content.ValueKind == JsonValueKind.Null)
             {
                 files.Add(path, null);
                 continue;
             }
-            const int maximumEncodedSize = (EditorProjectSnapshot.MaximumFileSize + 2) / 3 * 4;
+            var limit = Math.Min(remaining, EditorProjectSnapshot.MaximumFileSize);
             if (
                 content.ValueKind != JsonValueKind.String
-                || content.GetString()!.Length > maximumEncodedSize
+                || content.GetString()!.Length > (limit + 2) / 3 * 4
                 || !content.TryGetBytesFromBase64(out var bytes)
+                || bytes.Length > limit
             )
             {
                 throw Invalid(
-                    $"'{path}' needs base64 file content within the 32 MiB editor limit."
+                    $"'{path}' needs base64 content within the 32 MiB file limit."
+                    + (intakeSources is null ? "" : " The project creation batch is limited to 64 MiB.")
                 );
             }
+            if (intakeSources is not null) remaining -= bytes.Length;
             files.Add(path, bytes);
         }
 

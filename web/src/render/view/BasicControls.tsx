@@ -1,9 +1,10 @@
 import {
-  useEffect, useRef, useState,
+  useEffect, useLayoutEffect, useRef, useState,
   type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode,
 } from "react";
 import type { RenderImage, RenderItem } from "../normalize";
 import { booleanValue, localizedValue, numberValue, parseColor, record, stringValue } from "../normalize/values";
+import { acceptsOperatorFocus, acceptsOperatorPoint } from "./operatorBoundary";
 import "./basicControls.css";
 
 interface ControlProps {
@@ -195,6 +196,7 @@ function Meter({ item, running }: ControlProps) {
   const { width, height } = item.box;
   const state = useRef<{ pointerId: number; offset: number } | null>(null);
   const canvas = useRef<SVGSVGElement>(null);
+  const thumb = useRef<HTMLSpanElement>(null);
   const [local, setLocal] = useState<number>();
   const source = numberValue(property(item, "ProcessValue"));
   const bound = Boolean(item.bindingResults?.ProcessValue);
@@ -224,8 +226,18 @@ function Meter({ item, running }: ControlProps) {
     return Number.isFinite(axis) ? axis : undefined;
   }
 
+  function endDrag(thumb: HTMLSpanElement, pointerId = state.current?.pointerId): void {
+    if (pointerId === undefined || state.current?.pointerId !== pointerId) return;
+    state.current = null;
+    if (thumb.hasPointerCapture(pointerId)) thumb.releasePointerCapture(pointerId);
+  }
+
   function drag(event: PointerEvent<HTMLSpanElement>) {
-    if (!operable || state.current?.pointerId !== event.pointerId) return;
+    if (state.current?.pointerId !== event.pointerId) return;
+    if (!operable || !acceptsOperatorPoint(event.currentTarget, event)) {
+      endDrag(event.currentTarget, event.pointerId);
+      return;
+    }
     const axis = pointerAxis(event);
     if (axis === undefined) return;
     const target = axis - state.current.offset;
@@ -240,7 +252,7 @@ function Meter({ item, running }: ControlProps) {
   }
 
   function keySlider(event: KeyboardEvent<HTMLSpanElement>) {
-    if (!operable) return;
+    if (!operable || !acceptsOperatorFocus(event.currentTarget)) return;
     const min = Math.min(scale.begin, scale.end);
     const max = Math.max(scale.begin, scale.end);
     const step = Math.min(1, (max - min) / scale.divisions);
@@ -251,6 +263,18 @@ function Meter({ item, running }: ControlProps) {
     else if (event.key === "End") setLocal(max);
     else setLocal(Math.max(min, Math.min(max, value + step * (direction ?? 0))));
   }
+
+  // Local thumb changes don't update the parent scene or run its focus pass.
+  useLayoutEffect(() => {
+    const target = thumb.current;
+    if (!target || !operable) return;
+    const outside = !acceptsOperatorFocus(target);
+    if (outside) {
+      endDrag(target);
+      if (target.ownerDocument.activeElement === target) target.blur();
+    }
+    if (target.inert !== outside) target.inert = outside;
+  }, [operable, position]);
 
   const thumbSize = Math.min(86, (scale.horizontal ? width : height) * 0.27);
   const sliderThumb = scale.horizontal
@@ -279,6 +303,7 @@ function Meter({ item, running }: ControlProps) {
       </svg>
       {slider && (
         <span
+          ref={thumb}
           className="render-slider-thumb"
           data-horizontal={scale.horizontal} data-at-end={thumbAtEnd}
           role="slider" aria-label={item.name} aria-disabled={!operable}
@@ -292,7 +317,7 @@ function Meter({ item, running }: ControlProps) {
           } as CSSProperties}
           onKeyDown={keySlider}
           onPointerDown={(event) => {
-            if (!operable || event.button !== 0 || state.current) return;
+            if (!operable || event.button !== 0 || state.current || !acceptsOperatorPoint(event.currentTarget, event)) return;
             const axis = pointerAxis(event);
             if (axis === undefined) return;
             state.current = { pointerId: event.pointerId, offset: axis - position };
@@ -300,6 +325,9 @@ function Meter({ item, running }: ControlProps) {
             event.currentTarget.setPointerCapture(event.pointerId);
           }}
           onPointerMove={drag}
+          onPointerUp={(event) => endDrag(event.currentTarget, event.pointerId)}
+          onPointerCancel={(event) => endDrag(event.currentTarget, event.pointerId)}
+          onBlur={(event) => endDrag(event.currentTarget)}
           onLostPointerCapture={(event) => {
             if (event.pointerId === state.current?.pointerId) state.current = null;
           }}

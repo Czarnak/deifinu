@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -15,6 +16,8 @@ import type {
   BundleTagTable,
 } from "../bundle";
 import type { CatalogueSourceProfile } from "../editor/catalogue";
+import { workspaceScreen } from "../editor/workspaceFindings";
+import { containsBox, workspaceBounds, type Size } from "../editor/workspaceGeometry";
 import type { Bundle, ScreenNode, ScreenView } from "../generated/types";
 import type { LiveResolver } from "../render/bindings";
 import { useFlashClock } from "../render/bindings/flashClock";
@@ -59,7 +62,7 @@ import {
   type SceneSession,
   type ScriptSurface,
 } from "./sceneSession";
-import { documentTree, indexNodes, surfaceTreeId } from "./screenTree";
+import { documentTree, indexNodes, surfaceTreeId, type IndexedNode } from "./screenTree";
 import { ScriptPopupLayer, type ScriptPopupSurface } from "./ScriptPopupLayer";
 import { rootScriptInstance, type ScriptScenePlacement } from "./scriptScene";
 import { ScriptTracePanel } from "./ScriptTracePanel";
@@ -71,6 +74,38 @@ import { Wireframe } from "./Wireframe";
 const text = strings.inspector;
 const scriptUiText = text.scripts.uiProblems;
 const noScriptRoles: readonly string[] = [];
+
+// Use the original screen index, including older bundles with items directly under the root.
+// Tag and script updates change the live scene without changing these authored bounds.
+const DiagnosticOutliers = memo(function DiagnosticOutliers({
+  screen, sourceNodes, width, height,
+}: Size & { screen: ScreenView; sourceNodes: readonly IndexedNode[] }) {
+  const corrected = workspaceScreen(screen);
+  const nodes = corrected === screen ? sourceNodes : indexNodes(corrected.root);
+  const area = workspaceBounds({ width, height });
+  const names = new Map<string, string>();
+  const rows = [];
+  for (const { node, ancestors } of nodes) {
+    if (node.kind === "layer" || node.kind === "group") names.set(node.id, node.name);
+    if (node.kind !== "item" && node.kind !== "group") continue;
+    if (!node.geometry || containsBox(area, node.geometry)) continue;
+    const path = [...ancestors.map((id) => names.get(id)), node.name].filter(Boolean).join(" / ");
+    const { x, y, width: w, height: h } = node.geometry;
+    rows.push(
+      <li key={node.id}>{path} · ({x}, {y}), {w} × {h} px</li>,
+    );
+  }
+  if (!rows.length) return null;
+  return (
+    <details className="screen-inspector__diagnostics" style={{ paddingInline: "0.8rem", overflowWrap: "anywhere" }}>
+      <summary>Beyond diagnostic workspace ({rows.length})</summary>
+      <p>These objects extend beyond the 3 × 3 workspace and cannot be fully revealed at their authored positions.</p>
+      <ul aria-label="Original object bounds" tabIndex={0} style={{ maxHeight: "10rem", overflow: "auto" }}>
+        {rows}
+      </ul>
+    </details>
+  );
+});
 
 export function ScreenDocument({
   screen,
@@ -138,6 +173,9 @@ export function ScreenDocument({
   requestedItem?: { id: string } | undefined;
   navigate: (use: TagUse) => void;
 }) {
+  const [outside, setOutside] = useState<{ session: SceneSession; scripts?: ScriptSession | undefined }>();
+  const showOutside = outside?.session === session && outside.scripts === scriptSession;
+  if (outside && !showOutside) setOutside(undefined);
   const [visibilityOverrides, setVisibilityOverrides] = useState<
     ReadonlyMap<string, boolean>
   >(() => new Map());
@@ -1049,6 +1087,8 @@ export function ScreenDocument({
             <RenderViewport
               width={scene.screen.width}
               height={scene.screen.height}
+              showOutside={showOutside}
+              onShowOutsideChange={(show) => setOutside(show ? { session, scripts: scriptSession } : undefined)}
               overlay={wireframe ? wireframeView(true) : null}
               foreground={
                 <ScriptPopupLayer
@@ -1059,6 +1099,7 @@ export function ScreenDocument({
             >
               <ScreenScene
                 scene={scene}
+                exposeRootOverflow={showOutside}
                 language={activeLanguage}
                 selection={selectedPopup ? null : selected.id}
                 selectItem={selectRenderItem}
@@ -1085,6 +1126,9 @@ export function ScreenDocument({
             <div className="screen-inspector__stage">
               {wireframeView(false)}
             </div>
+          )}
+          {scene && showOutside && (
+            <DiagnosticOutliers screen={screen} sourceNodes={sourceNodes} width={scene.screen.width} height={scene.screen.height} />
           )}
         </section>
         <section

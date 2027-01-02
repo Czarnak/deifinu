@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BundleEntry } from "../src/bundle";
 import { planProjectScreenChange } from "../src/editor/projectScreens";
 import type { ProjectChange } from "../src/editor/projectFiles";
+import { completeProjectScreenChange, prepareProjectScreenChange } from "../src/editor/projectScreenLifecycle";
 
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder();
@@ -41,6 +42,31 @@ function apply(entries: BundleEntry[], changes: readonly ProjectChange[]): Bundl
 }
 
 describe("editable project screen lifecycle", () => {
+  it("rejects a copy one pixel beyond the workspace before planning any screen or companion output", () => {
+    const sources = [`source/${original}`, `source/${companion}`];
+    const inventory = {
+      screens: [{ name: "Original", sourcePath: original, viewPath: "screens/0001.json" }],
+      sources, resources: [], baseline: sources, drafts: [], occupied: sources,
+    };
+    const command = { op: "copyScreen", screen: original, name: "Copy" } as const;
+    const prepared = prepareProjectScreenChange(inventory, command);
+    const copy = (left: number) => completeProjectScreenChange(inventory, command, prepared, {
+      [`source/${original}`]: source + [
+        "        Items:", "          Spare:", "            ObjectType: HmiRectangle",
+        `            Left: ${left}`, "            Top: 10", "            Width: 20", "            Height: 20", "",
+      ].join("\r\n"),
+      [`source/${companion}`]: decoder.decode(library),
+    });
+
+    expect(copy(620).edits).toHaveLength(2);
+    const refused = copy(621);
+    expect(refused.diagnostics).toContainEqual(expect.objectContaining({ severity: "error", screen: "Copy" }));
+    expect(refused.edits).toEqual([]);
+    expect(refused.sources).toEqual(sources);
+    expect(refused.views).toEqual(["screens/0001.json"]);
+    expect(refused.drafts).toEqual([]);
+  });
+
   it("reserves the destination package before creating, copying or renaming", async () => {
     const files = fixture([entry("source/PC/Runtime/Screens/Other.screen.Extra.hmi.yml", "external")]);
     const copy = await planProjectScreenChange(files, { op: "copyScreen", screen: "Original", name: "Draft" });

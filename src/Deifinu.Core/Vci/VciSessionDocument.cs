@@ -924,7 +924,7 @@ public sealed class VciSessionDocument
         }
     }
 
-    private sealed class ViewerBudget
+    internal sealed class ViewerBudget
     {
         private long _projectionBytes;
         private long _sourceBytes;

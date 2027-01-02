@@ -539,6 +539,44 @@
   transform-origin: top left;
 }
 
+.screen-inspector__render-frame[data-show-outside="true"] {
+  display: flex;
+  overflow: scroll;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  padding: 0;
+  touch-action: none;
+  user-select: none;
+}
+
+.screen-inspector__render-frame[data-pan="true"] {
+  cursor: grab;
+}
+
+.screen-inspector__render-frame[data-pan="true"]:active {
+  cursor: grabbing;
+}
+
+.screen-inspector__render-frame[data-show-outside="true"] .screen-inspector__render-size {
+  flex: none;
+  overflow: clip;
+  margin: auto;
+  outline: 1px dashed var(--text-secondary);
+  box-shadow: none;
+}
+
+.screen-inspector__render-frame[data-show-outside="true"] .screen-inspector__render-pixels {
+  position: absolute;
+  overflow: visible;
+  outline: solid var(--accent);
+}
+
+.screen-inspector__comparison,
+.screen-inspector__render-pixels > .script-popup-layer {
+  overflow: clip;
+}
+
+.screen-inspector__comparison,
 .screen-inspector__screenshot,
 .screen-inspector__render-content,
 .screen-inspector__render-overlay {
@@ -562,6 +600,10 @@
   border: 0;
   background: transparent;
   box-shadow: none;
+}
+
+.screen-inspector__render-frame[data-show-outside="true"] .screen-inspector__render-overlay > .screen-inspector__canvas {
+  overflow: visible;
 }
 
 .screen-inspector__render-overlay .screen-inspector__shape > :not(title) {

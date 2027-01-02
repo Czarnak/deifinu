@@ -18,6 +18,7 @@
 
 .project-canvas__zoom {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.3rem;
   margin-inline-start: auto;
@@ -49,11 +50,11 @@
   flex: 1 1 26rem;
   min-height: 26rem;
   max-height: 68vh;
-  overflow: auto;
-  padding: 16px;
+  /* Reserve both classic scrollbar tracks to keep fit calculations stable at a scroll threshold. */
+  overflow: scroll;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
   background-color: var(--canvas-bg);
-  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
-  background-size: 16px 16px;
   touch-action: none;
   user-select: none;
   transition: box-shadow var(--transition-fast), outline-color var(--transition-fast);
@@ -72,7 +73,7 @@
   cursor: grabbing;
 }
 
-.project-canvas__frame[data-place="true"] .project-canvas__pixels {
+.project-canvas__frame[data-pan="false"][data-place="true"] .project-canvas__stage {
   cursor: crosshair;
 }
 
@@ -80,12 +81,25 @@
   position: relative;
   flex: none;
   margin: auto;
-  box-shadow: var(--shadow-canvas);
+  overflow: clip;
+  background-image: radial-gradient(var(--canvas-dot) 1px, transparent 1px);
+  background-size: 16px 16px;
+  outline: 1px dashed var(--text-secondary);
+  outline-offset: -1px;
 }
 
 .project-canvas__pixels {
-  position: relative;
+  position: absolute;
   transform-origin: top left;
+  box-shadow: var(--shadow-canvas);
+}
+
+.project-canvas__pixels::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  outline: var(--screen-line, 1px) solid var(--accent);
+  pointer-events: none;
 }
 
 .project-canvas__pixels .render-item--selected {

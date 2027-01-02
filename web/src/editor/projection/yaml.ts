@@ -19,10 +19,15 @@ function simaticVersion(source: string): string | undefined {
 
 /** Read scalar spellings before interpreting the subset typed by the bundle producer. */
 export function parseSimaticMapping(source: string): YAMLMap {
+  return parseBoundedMapping(source, true);
+}
+
+/** Direct file edits can also target headerless YAML. Keep the same resource and alias checks. */
+export function parseBoundedMapping(source: string, requireVersion = false): YAMLMap {
   if (vciSourceBytes(source) > MAX_VCI_SOURCE_BYTES) {
     throw new Error("SIMATIC SD source exceeds the 32 MiB file limit.");
   }
-  if (simaticVersion(source) !== "2.0") throw new Error("Expected the SIMATIC SD header #Version: 2.0.");
+  if (requireVersion && simaticVersion(source) !== "2.0") throw new Error("Expected the SIMATIC SD header #Version: 2.0.");
 
   let document: ReturnType<typeof parseDocument>;
   try {

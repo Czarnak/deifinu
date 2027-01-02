@@ -1,0 +1,22 @@
+.workspace-boundaries {
+  position: absolute;
+  pointer-events: none;
+  color: var(--warn);
+}
+
+.workspace-boundaries [data-boundary-state="outside"] {
+  color: var(--accent);
+}
+
+.project-canvas__hints:has(.project-canvas__boundary-feedback) {
+  position: relative;
+}
+
+.project-canvas__boundary-feedback {
+  position: absolute;
+  inset: 0;
+  padding: inherit;
+  pointer-events: none;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}

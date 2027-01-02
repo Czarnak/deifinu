@@ -9,6 +9,7 @@ import { geometryChange, isGeometryField, isGeometryInteger, readGeometryNumber,
 import { applyObjectOperation, editableGroupChild, isObjectOperation, isObjectOperationName, type ObjectEditOperation } from "./objectEdits";
 import { SourcePatches, sourceDocument, type EditValue } from "./sourcePatches";
 import { reject, StructuralEditError, StructuralYaml } from "./structuralYaml";
+import { workspaceProblems } from "./workspaceValidation";
 
 interface ItemTarget {
   item: string;
@@ -133,6 +134,8 @@ export function editScreen({ batch, sourceStem, projectLanguages, interfaceEvent
     }
   }
   if (!accept(editScalars(current, batch.screen, scalarOperations))) return { ...originals, diagnostics };
+  const problems = workspaceProblems(current.source, batch.screen, originals.source);
+  if (problems.length) return { ...originals, diagnostics: [...diagnostics, ...problems] };
   return {
     ...current, diagnostics,
     ...(pastedTags.length ? { pastedTags } : {}),

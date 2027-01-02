@@ -461,6 +461,9 @@ export async function readBundle(
       scriptCatalog,
       inventory,
       entries: declaredEntries,
+      ...(files.has(root + ".editor/project.json") && {
+        editorProjectEntries: entries.filter((entry) => entry.path.replace(/\\/g, "/").startsWith(root)),
+      }),
       ...graphics,
       ...lists,
       ...sources,

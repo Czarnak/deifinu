@@ -26,24 +26,33 @@ internal static class EditorScriptHost
     public static string VerifyScreen(string requestJson) =>
         Invoke("DeifinuEditor.verifyScreenJson", requestJson);
 
+    // Keep one engine for the staged import while processing only one source at a time.
+    public static void WithWorkspacePlanner(Action<Func<string, string>> process) =>
+        WithEntry("DeifinuEditor.planWorkspaceIntakeJson", process);
+
     private static string Invoke(string entryPoint, string parameter)
     {
+        string? result = null;
+        WithEntry(entryPoint, call => result = call(parameter));
+        return result ?? throw new InvalidOperationException("The bundled CLI editor returned no response.");
+    }
+
+    private static void WithEntry(string entryPoint, Action<Func<string, string>> process)
+    {
+        var started = false;
         try
         {
             using var engine = new V8ScriptEngine();
             engine.Execute("editor-cli.js", EditorScript.Value);
-            if (
-                engine.Evaluate(entryPoint) is ScriptObject entry
-                && entry.Invoke(false, parameter) is string result
-            )
-                return result;
+            if (engine.Evaluate(entryPoint) is not ScriptObject entry)
+                throw new InvalidOperationException("The bundled CLI editor entry point is missing.");
 
-            throw new InvalidOperationException(
-                "The bundled CLI editor returned an invalid response."
-            );
+            started = true;
+            process(parameter => entry.Invoke(false, parameter) as string
+                ?? throw new InvalidOperationException("The bundled CLI editor returned an invalid response."));
         }
         catch (Exception exception)
-            when (exception
+            when (!started && exception
                     is FileLoadException
                         or FileNotFoundException
                         or DllNotFoundException

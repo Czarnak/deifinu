@@ -19,7 +19,7 @@ public sealed partial class HostBridge
         lock (_workspaceGate)
         {
             if (_disposed || _closeReserved || _restartReserved || _navigation.HasValue ||
-                document != _document || _workspaceBusy || _editorBatchPending)
+                    document != _document || _workspaceMethod is not null || _editorBatchPending)
                 return null;
             _editorBatchPending = true;
             return () =>
@@ -37,12 +37,15 @@ public sealed partial class HostBridge
             if (_disposed || _closeReserved) return HostRestartBlocker.HostClosed;
             if (_restartReserved) return HostRestartBlocker.RestartInProgress;
             if (_pendingLive is not null) return HostRestartBlocker.TiaOperation;
-            if (_editorBatchPending) return HostRestartBlocker.HostOperation;
+            if (_editorBatchPending || _workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
+                return HostRestartBlocker.HostOperation;
             if (_editorChanges.Unsaved && _editorChanges != reviewed)
                 return HostRestartBlocker.EditorUnsaved;
             _closeReserved = true;
-            return HostRestartBlocker.None;
         }
+        // The editor can enter _workspaceGate while holding its own lock. Never invert that order.
+        _editor?.DiscardIntake();
+        return HostRestartBlocker.None;
     }
 
     internal HostRestartBlocker TryNavigate(ulong navigationId)
@@ -52,13 +55,15 @@ public sealed partial class HostBridge
             if (_disposed || _closeReserved) return HostRestartBlocker.HostClosed;
             if (_restartReserved) return HostRestartBlocker.RestartInProgress;
             if (_pendingLive is not null) return HostRestartBlocker.TiaOperation;
-            if (_editorBatchPending) return HostRestartBlocker.HostOperation;
+            if (_editorBatchPending || _workspaceMethod == EditorProjectBridge.PublishIntakeMethod)
+                return HostRestartBlocker.HostOperation;
             if (_editorChanges.Unsaved) return HostRestartBlocker.EditorUnsaved;
             // Invalidate queued requests received in the document we are leaving.
             _document++;
             _navigation = navigationId;
-            return HostRestartBlocker.None;
         }
+        _editor?.DiscardIntake();
+        return HostRestartBlocker.None;
     }
 
     internal void NavigationCompleted(ulong navigationId)
@@ -73,6 +78,8 @@ public sealed partial class HostBridge
     {
         internal int Document { get; } = document;
         internal bool Navigating { get; } = navigating;
+        internal Guid? IntakeId { get; set; }
+        internal bool PublishingIntake => Method == EditorProjectBridge.PublishIntakeMethod;
         internal string? Method { get; set; }
         internal string? Id { get; set; }
         internal TaskCompletionSource? Displayed { get; set; }
@@ -117,6 +124,7 @@ public sealed partial class HostBridge
             }
             if (postResponse(response))
             {
+                delivery.IntakeId = null;
                 // Direct import reports the result in its native modal review before returning.
                 if (delivery.Displayed is not { } displayed) return;
                 try
@@ -130,15 +138,19 @@ public sealed partial class HostBridge
         }
         finally
         {
+            if (delivery.IntakeId is { } id) _editor?.DiscardIntake(id);
             lock (_workspaceGate)
             {
                 if (_pendingLive == delivery) _pendingLive = null;
+                if (delivery.PublishingIntake) _workspaceMethod = null;
             }
         }
     }
 
     private static string UndeliveredResult(string method, string response)
     {
+        if (method == EditorProjectBridge.PublishIntakeMethod)
+            return DesktopText.Get("EditorIntakeDeliveryFailed");
         if (method == HostMethods.TiaRead)
             return DesktopText.Get("ReadDeliveryFailed");
         if (method == EditorProjectBridge.ReviewDirectImportMethod)

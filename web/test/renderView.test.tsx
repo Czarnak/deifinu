@@ -953,6 +953,33 @@ describe("static screen view", () => {
     ]);
   });
 
+  it("measures operator geometry only on layout changes and pairs focus loss after a scripted move", () => {
+    const events = vi.fn();
+    const active = item("moving", "rectangle", { objectType: "HmiRectangle" });
+    const main = screen("Example", [active]);
+    const scene = buildViewScene(main, { screens: [main], faceplates: new Map() }, new Map());
+    const render = (view: typeof scene) => act(() => root.render(
+      <ScreenScene scene={view} language="en-US" selection={null} selectItem={vi.fn()} onScriptEvent={events} />,
+    ));
+    render(scene);
+    const surface = host.querySelector<HTMLElement>("[data-render-screen]")!;
+    const moving = host.querySelector<HTMLElement>('[data-render-item="moving"]')!;
+    vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100, 100));
+    const measured = vi.spyOn(moving, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 40, 40));
+    act(() => moving.focus());
+    measured.mockClear();
+    render({ ...scene, byId: new Map(scene.byId) });
+    expect(measured).not.toHaveBeenCalled();
+    const moved = { ...main, items: [{ ...active, box: { ...active.box, x: 120 } }] };
+    measured.mockReturnValue(new DOMRect(120, 10, 40, 40));
+    render(buildViewScene(moved, { screens: [moved], faceplates: new Map() }, new Map()));
+    expect(document.activeElement).not.toBe(moving);
+    expect(events.mock.calls).toEqual([
+      ["moving", { name: "Activated", args: [] }],
+      ["moving", { name: "Deactivated", args: [] }],
+    ]);
+  });
+
   it("uses the physical tap target, sends keys only for the focused item, and excludes badges and disabled items", () => {
     const active = item("active", "button");
     const disabled = item("disabled", "button", { effective: { Enabled: false } });
@@ -968,6 +995,8 @@ describe("static screen view", () => {
     const second = host.querySelector<HTMLElement>('[data-render-item="disabled"]')!;
     const badge = host.querySelector<HTMLElement>("[data-script-badge]")!;
     vi.spyOn(surface, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 20, 200, 130));
+    vi.spyOn(first, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 30, 60, 40));
+    vi.spyOn(badge, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 30, 12, 12));
     const emitPointer = (element: HTMLElement, type: string, pointerType = "mouse") => element.dispatchEvent(
       new PointerEvent(type, { bubbles: true, pointerId: 1, pointerType, clientX: 30, clientY: 50, altKey: true }),
     );

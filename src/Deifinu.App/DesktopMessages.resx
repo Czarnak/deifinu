@@ -95,6 +95,9 @@
   <data name="DirectImportDeliveryFailed" xml:space="preserve">
     <value>The viewer could not receive the direct import result. Check the native import review, backup and target in TIA Portal before retrying.</value>
   </data>
+  <data name="EditorIntakeDeliveryFailed" xml:space="preserve">
+    <value>The editor could not receive the project creation result. Check the destination folder before retrying. If the project exists, reopen it.</value>
+  </data>
   <data name="DesktopWorkspaceOperationBusy" xml:space="preserve">
     <value>Wait for the current workspace operation to finish.</value>
   </data>
