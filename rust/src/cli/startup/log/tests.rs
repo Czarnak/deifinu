@@ -2,6 +2,14 @@ use super::*;
 use serde_json::Value;
 use tempfile::tempdir;
 
+// Production stops waiting after 200 ms. Tests that inspect the bytes need
+// the writer to finish before they read or replace files in the fixture.
+fn write_session(data: &Path, code: u8) {
+    let log = Log::start(data);
+    log.exit.send((Timestamp::now(), code)).unwrap();
+    log.flushed.recv_timeout(Duration::from_secs(30)).unwrap();
+}
+
 fn seed(data: &Path, stamp: &str, bytes: &[u8]) -> PathBuf {
     let path = data
         .join("logs")
@@ -19,8 +27,7 @@ fn repairs_partial_lines_and_logs_only_bounded_cli_fields() {
         &stamp(Timestamp::now()),
         b"{\"event\":\"old\"}\n{\"event\":\"interrupted",
     );
-    let log = Log::start(data.path());
-    log.finish(2);
+    write_session(data.path(), 2);
     let text = fs::read_to_string(path).unwrap();
     assert!(text.ends_with('\n'));
     let records: Vec<Value> = text
@@ -71,10 +78,10 @@ fn unavailable_log_directory_is_nonfatal_and_success_has_one_event() {
     let data = tempdir().unwrap();
     let logs = data.path().join("logs");
     fs::write(&logs, "keep").unwrap();
-    Log::start(data.path()).finish(2);
+    write_session(data.path(), 2);
     assert_eq!(fs::read_to_string(&logs).unwrap(), "keep");
     fs::remove_file(&logs).unwrap();
-    Log::start(data.path()).finish(0);
+    write_session(data.path(), 0);
     let path = fs::read_dir(logs).unwrap().next().unwrap().unwrap().path();
     let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
     assert_eq!(record["event"], "cliStarted");
