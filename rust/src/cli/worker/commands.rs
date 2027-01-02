@@ -77,7 +77,7 @@ pub(super) fn run(client: &mut Client, command: &Integration) -> anyhow::Result<
     }
 }
 
-fn decode<T: DeserializeOwned>(result: Value, contract: &str) -> Result<T, Failure> {
+pub(super) fn decode<T: DeserializeOwned>(result: Value, contract: &str) -> Result<T, Failure> {
     if !result.is_object() {
         return Err(Failure::protocol("The result is not a JSON object."));
     }
@@ -90,7 +90,7 @@ fn decode<T: DeserializeOwned>(result: Value, contract: &str) -> Result<T, Failu
 
 // Serde can also populate a struct from a positional array. The worker
 // protocol requires named fields, including inside the result collections.
-fn require_object_rows(result: &Value, field: &str) -> Result<(), Failure> {
+pub(super) fn require_object_rows(result: &Value, field: &str) -> Result<(), Failure> {
     if let Some(value) = result.get(field)
         && !value
             .as_array()

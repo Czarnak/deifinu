@@ -138,7 +138,10 @@ fn integration(command: Integration, output_check: Result<()>, host: &Host<'_>) 
     }
     let message = match command {
         #[cfg(windows)]
-        Integration::Ping | Integration::Portals | Integration::Devices { .. } => {
+        Integration::Ping
+        | Integration::Portals
+        | Integration::Devices { .. }
+        | Integration::Bundle { .. } => {
             return worker::run(host.session, &command);
         }
         Integration::Compile { allow: false, .. } => {

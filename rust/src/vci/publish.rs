@@ -1,11 +1,16 @@
 use super::{Bundle, MAX_FILES, MIB};
+#[cfg(windows)]
+use crate::windows;
 use anyhow::{Context, Result, ensure};
-use std::collections::HashSet;
-use std::fs;
-use std::io::{ErrorKind, Write};
+use std::collections::{BTreeMap, HashSet};
+use std::fs::{self, File};
+use std::io::{Cursor, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use tempfile::{Builder, NamedTempFile};
+use tempfile::Builder;
 use zip::{ZipWriter, write::SimpleFileOptions};
+
+#[cfg(test)]
+mod tests;
 
 /// Portable, unambiguous relative names on Windows as well as POSIX filesystems.
 pub fn validate_path(path: &str) -> Result<()> {
@@ -62,6 +67,7 @@ impl BundleDestination {
     pub(super) fn check(
         &self,
         workspace: &Path,
+        live_project: Option<&Path>,
         compiled: Option<&crate::rdf::Stamp>,
     ) -> Result<()> {
         if self.zip {
@@ -81,6 +87,15 @@ impl BundleDestination {
                 .any(|path| same_path(path, workspace)),
             "Choose a bundle destination outside the VCI workspace."
         );
+        if let Some(project) = live_project {
+            ensure!(
+                !self
+                    .resolved
+                    .ancestors()
+                    .any(|path| same_path(path, project)),
+                "Choose a bundle destination outside the live TIA Portal project."
+            );
+        }
         if let Some(stamp) = compiled {
             stamp.check_destination(&self.resolved)?;
         }
@@ -107,7 +122,20 @@ impl Bundle {
     }
 
     pub fn publish_to(&self, destination: &BundleDestination) -> Result<PathBuf> {
-        destination.check(&self.workspace, self.compiled.as_ref())?;
+        self.publish_checked(destination, || Ok(()))
+    }
+
+    pub fn publish_checked(
+        &self,
+        destination: &BundleDestination,
+        check: impl Fn() -> Result<()>,
+    ) -> Result<PathBuf> {
+        check()?;
+        destination.check(
+            &self.workspace,
+            self.live_project.as_deref(),
+            self.compiled.as_ref(),
+        )?;
         if let Some(stamp) = &self.compiled {
             stamp.verify(std::time::Instant::now(), true)?;
         }
@@ -120,33 +148,43 @@ impl Bundle {
             self.check_archive_limits()?;
         }
         destination.unchanged()?;
+        #[cfg(windows)]
+        let _parents = windows::pin_directory(parent, true)?;
+        #[cfg(not(windows))]
         fs::create_dir_all(parent)?;
         destination.unchanged()?;
+        let verify = || {
+            check()?;
+            self.recheck_pair()?;
+            destination.unchanged()
+        };
         if destination.zip {
-            let mut stage = NamedTempFile::new_in(parent)?;
-            let mut writer = ZipWriter::new(stage.as_file_mut());
+            // The archive on disk is not the authority for its own contents.
+            let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
             for (name, data) in &self.files {
+                check()?;
                 writer.start_file(name, SimpleFileOptions::default())?;
                 writer.write_all(data)?;
             }
+            let bytes = writer.finish()?.into_inner();
             ensure!(
-                writer.finish()?.metadata()?.len() <= (128 * MIB) as u64,
+                bytes.len() <= 128 * MIB,
                 "The .deifinu archive file exceeds 128 MiB."
             );
-            self.recheck_pair()?;
-            destination.unchanged()?;
-            stage.persist_noclobber(&destination.resolved)?;
+            publish_zip(parent, &destination.resolved, &bytes, verify, &check)?;
         } else {
-            let stage = Builder::new().prefix(".deifinu-").tempdir_in(parent)?;
-            for (name, data) in &self.files {
-                let path = stage.path().join(name);
-                fs::create_dir_all(path.parent().unwrap())?;
-                fs::File::create_new(path)?.write_all(data)?;
-            }
-            self.recheck_pair()?;
-            destination.unchanged()?;
-            super::move_directory(stage.path(), &destination.resolved)?;
-            let _ = stage.keep();
+            let mut stage = Folder::new(parent)?;
+            stage.write(&self.files, &check)?;
+            let prepare = || {
+                verify()?;
+                stage.verify_at(&stage.root, false)?;
+                check()
+            };
+            #[cfg(windows)]
+            stage.install(&destination.resolved, prepare)?;
+            #[cfg(not(windows))]
+            move_directory_checked(&stage.root, &destination.resolved, prepare)?;
+            stage.published = true;
         }
         Ok(destination.output.clone())
     }
@@ -214,7 +252,286 @@ impl Bundle {
     }
 }
 
-fn resolve_destination(output: &Path) -> Result<PathBuf> {
+const CHANGED: &str = "The staged bundle changed during publication.";
+type Identity = (u64, u64);
+
+fn identity(file: &File) -> Result<Identity> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+        };
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: file owns the handle throughout the call and info is writable.
+        if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok((
+            info.dwVolumeSerialNumber.into(),
+            (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let metadata = file.metadata()?;
+        Ok((metadata.dev(), metadata.ino()))
+    }
+}
+
+fn directory(path: &Path) -> Result<File> {
+    #[cfg(windows)]
+    let file = windows::pin_child(path)?;
+    #[cfg(unix)]
+    let file = {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        File::options()
+            .read(true)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::DIRECTORY).bits() as i32)
+            .open(path)?
+    };
+    Ok(file)
+}
+
+fn verify_file(path: &Path, id: Identity, bytes: &[u8], exclusive: bool) -> Result<File> {
+    #[cfg(windows)]
+    let mut file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_GENERIC_READ, FILE_SHARE_READ};
+        let mut options = File::options();
+        options.read(true);
+        if exclusive {
+            options
+                .access_mode(FILE_GENERIC_READ | DELETE)
+                .share_mode(FILE_SHARE_READ);
+        }
+        windows::open_file(path, &mut options)?
+    };
+    #[cfg(unix)]
+    let mut file = {
+        let _ = exclusive;
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let file = File::options()
+            .read(true)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
+            .open(path)?;
+        let metadata = file.metadata()?;
+        ensure!(metadata.is_file() && metadata.nlink() == 1, CHANGED);
+        file
+    };
+    ensure!(
+        identity(&file)? == id && file.metadata()?.len() == bytes.len() as u64,
+        CHANGED
+    );
+    let mut buffer = [0; 64 * 1024];
+    for chunk in bytes.chunks(buffer.len()) {
+        file.read_exact(&mut buffer[..chunk.len()])?;
+        ensure!(&buffer[..chunk.len()] == chunk, CHANGED);
+    }
+    ensure!(file.read(&mut buffer[..1])? == 0, CHANGED);
+    Ok(file)
+}
+
+struct Folder<'a> {
+    root: PathBuf,
+    entries: BTreeMap<PathBuf, (Identity, Option<&'a [u8]>)>,
+    published: bool,
+}
+
+impl<'a> Folder<'a> {
+    fn new(parent: &Path) -> Result<Self> {
+        // A recursive TempDir drop could remove files added by another process.
+        let root = Builder::new()
+            .prefix(".deifinu-")
+            .tempdir_in(parent)?
+            .keep();
+        let id = identity(&directory(&root)?)?;
+        Ok(Self {
+            entries: BTreeMap::from([(root.clone(), (id, None))]),
+            root,
+            published: false,
+        })
+    }
+
+    fn write(
+        &mut self,
+        files: &'a BTreeMap<String, Vec<u8>>,
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<()> {
+        let mut pins = self.pin_directories()?;
+        for (name, data) in files {
+            check()?;
+            for (separator, _) in name.match_indices('/') {
+                let folder = self.root.join(&name[..separator]);
+                if let std::collections::btree_map::Entry::Vacant(entry) =
+                    self.entries.entry(folder)
+                {
+                    fs::create_dir(entry.key())?;
+                    let pin = directory(entry.key())?;
+                    entry.insert((identity(&pin)?, None));
+                    pins.push(pin);
+                }
+            }
+            let path = self.root.join(name);
+            let mut file = File::create_new(&path)?;
+            self.entries.insert(path, (identity(&file)?, Some(data)));
+            file.write_all(data)?;
+        }
+        Ok(())
+    }
+
+    // Path order checks parents before children, so a replaced directory is
+    // never traversed, even when deciding what to clean up after a failed move.
+    fn pin_directories(&self) -> Result<Vec<File>> {
+        let mut pins = Vec::new();
+        for (path, (id, data)) in &self.entries {
+            if data.is_none() {
+                let file = directory(path)?;
+                ensure!(identity(&file)? == *id, CHANGED);
+                pins.push(file);
+            }
+        }
+        Ok(pins)
+    }
+
+    fn verify_at(&self, root: &Path, root_pinned: bool) -> Result<()> {
+        let mut pins = Vec::new();
+        for (path, (id, data)) in &self.entries {
+            let relative = path.strip_prefix(&self.root)?;
+            let current = if path == &self.root {
+                root.to_owned()
+            } else {
+                root.join(relative)
+            };
+            if let Some(bytes) = data {
+                pins.push(verify_file(&current, *id, bytes, true)?);
+            } else {
+                if path != &self.root || !root_pinned {
+                    let pin = directory(&current)?;
+                    ensure!(identity(&pin)? == *id, CHANGED);
+                    pins.push(pin);
+                }
+                for child in fs::read_dir(&current)? {
+                    ensure!(
+                        self.entries.contains_key(&path.join(child?.file_name())),
+                        CHANGED
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(windows)]
+    fn install(&self, output: &Path, prepare: impl Fn() -> Result<()>) -> Result<()> {
+        // Windows requires closing child handles for the move. Keep ownership
+        // of the root and check every child again with writes denied afterwards.
+        let mut moved = None;
+        retry_move(output, || {
+            prepare()?;
+            let handle = windows::movable_directory(&self.root)?;
+            ensure!(identity(&handle)? == self.entries[&self.root].0, CHANGED);
+            windows::rename_new(&handle, output)?;
+            moved = Some(handle);
+            Ok(())
+        })?;
+        let handle = moved.context("No bundle directory was moved.")?;
+        if let Err(error) = self.verify_at(output, true) {
+            windows::rename_new(&handle, &self.root).with_context(|| {
+                format!(
+                    "{error} The unverified bundle remains at '{}'.",
+                    output.display()
+                )
+            })?;
+            return Err(error);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Folder<'_> {
+    fn drop(&mut self) {
+        if self.published {
+            return;
+        }
+        let Ok(mut pins) = self.pin_directories() else {
+            return;
+        };
+        for (path, (id, data)) in self.entries.iter().rev() {
+            if let Some(bytes) = data {
+                if let Ok(verified) = verify_file(path, *id, bytes, true) {
+                    #[cfg(windows)]
+                    let _ = windows::delete_on_close(&verified, true);
+                    #[cfg(not(windows))]
+                    if identity(&verified).ok() == Some(*id) {
+                        let _ = fs::remove_file(path);
+                    }
+                }
+            } else {
+                pins.pop();
+                let _ = fs::remove_dir(path);
+            }
+        }
+    }
+}
+
+fn publish_zip(
+    parent: &Path,
+    output: &Path,
+    bytes: &[u8],
+    verify: impl Fn() -> Result<()>,
+    check: &impl Fn() -> Result<()>,
+) -> Result<()> {
+    let mut builder = Builder::new();
+    builder.prefix(".deifinu-").disable_cleanup(true);
+    #[cfg(windows)]
+    let mut stage = builder.make_in(parent, |path| {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            DELETE, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ,
+        };
+        windows::open_file(
+            path,
+            File::options()
+                .write(true)
+                .create_new(true)
+                .access_mode(FILE_GENERIC_READ | FILE_GENERIC_WRITE | DELETE)
+                .share_mode(FILE_SHARE_READ),
+        )
+    })?;
+    #[cfg(not(windows))]
+    let mut stage = builder.tempfile_in(parent)?;
+    let id = identity(stage.as_file())?;
+    let prepared = (|| {
+        stage.write_all(bytes)?;
+        verify()?;
+        verify_file(stage.path(), id, bytes, false)?;
+        check()
+    })();
+    #[cfg(windows)]
+    {
+        // The original handle denies writes and substitution through rename.
+        let result = prepared.and_then(|()| Ok(windows::rename_new(stage.as_file(), output)?));
+        if result.is_err() {
+            let _ = windows::delete_on_close(stage.as_file(), true);
+        }
+        result
+    }
+    #[cfg(not(windows))]
+    {
+        if prepared.is_ok() || verify_file(stage.path(), id, bytes, false).is_ok() {
+            stage.disable_cleanup(false);
+        }
+        prepared?;
+        stage.persist_noclobber(output)?;
+        Ok(())
+    }
+}
+
+pub(super) fn resolve_destination(output: &Path) -> Result<PathBuf> {
     let mut existing = output
         .parent()
         .context("Choose a bundle destination outside the VCI workspace.")?;
@@ -272,6 +589,14 @@ pub(crate) fn move_directory_checked(
     output: &Path,
     mut verify: impl FnMut() -> Result<()>,
 ) -> Result<()> {
+    retry_move(output, || {
+        verify()?;
+        Ok(fs::rename(stage, output)?)
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn retry_move(output: &Path, mut attempt: impl FnMut() -> Result<()>) -> Result<()> {
     // Windows refuses replacement of an existing directory. An open child
     // (e.g. antivirus scanning a staged source) can briefly prevent a move.
     let mut delay = 25;
@@ -279,17 +604,21 @@ pub(crate) fn move_directory_checked(
         ensure!(!present(output)?, "The bundle destination already exists.");
         // A retry can follow a change to the input or the staging directory.
         // Check the same snapshot immediately before every publication attempt.
-        verify()?;
-        match fs::rename(stage, output) {
+        match attempt() {
             Err(error)
                 if cfg!(windows)
                     && delay <= 200
-                    && matches!(error.raw_os_error(), Some(5 | 32 | 33)) =>
+                    && matches!(
+                        error
+                            .downcast_ref::<std::io::Error>()
+                            .and_then(std::io::Error::raw_os_error),
+                        Some(5 | 32 | 33)
+                    ) =>
             {
                 std::thread::sleep(std::time::Duration::from_millis(delay));
                 delay *= 2;
             }
-            result => return Ok(result?),
+            result => return result,
         }
     }
 }

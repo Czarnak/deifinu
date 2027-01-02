@@ -3,6 +3,7 @@
 mod cache;
 mod commands;
 mod files;
+mod live;
 mod maintenance;
 mod transport;
 
@@ -210,6 +211,16 @@ pub(super) fn run(session: &Session, command: &Integration) -> Result<u8> {
     // A CLI process executes one command and has no subsequent console owner.
     if unsafe { SetConsoleCtrlHandler(Some(interrupt), 1) } == 0 {
         return Err(std::io::Error::last_os_error().into());
+    }
+    if let Integration::Bundle {
+        target,
+        device,
+        output,
+        keep,
+        options,
+    } = command
+    {
+        return live::run(session, target, device, output, keep.as_deref(), options);
     }
     let result = commands::run(&mut Client::new(session), command);
     match result {

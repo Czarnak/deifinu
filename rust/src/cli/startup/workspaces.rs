@@ -1,4 +1,4 @@
-pub(crate) mod paths;
+pub(crate) use deifinu::windows as paths;
 
 use jiff::{SignedDuration, Timestamp, tz::Offset};
 use std::fs::{self, File};

@@ -15,7 +15,7 @@ mod graphics;
 pub(crate) struct Stamp {
     root: PathBuf,
     pub(crate) id: String,
-    inputs: selection::Inputs,
+    pub(super) inputs: selection::Inputs,
     screen_budget: u64,
     list_bytes: u64,
     pub(crate) workspace: Option<crate::vci::CompiledInputs>,
@@ -152,6 +152,22 @@ impl Saved {
         );
         bundle.check_workspace(workspace)?;
         self.enrich_pair(workspace, bundle, confirmed)
+    }
+
+    pub fn pair_live(&self, workspace: &Workspace, bundle: Bundle) -> Result<(Bundle, Value)> {
+        let live = self
+            .stamp
+            .live
+            .as_ref()
+            .context("Expected a live Saved match.")?;
+        let inputs = self
+            .stamp
+            .workspace
+            .as_ref()
+            .context("Expected a pinned live workspace.")?;
+        inputs.check_live(workspace, live.project_folder()?)?;
+        bundle.check_workspace(workspace)?;
+        self.enrich_pair(workspace, bundle, false)
     }
 
     pub(crate) fn enrich(&self, workspace: &Workspace, bundle: Bundle) -> Result<(Bundle, Value)> {

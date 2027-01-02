@@ -3,6 +3,8 @@
 
 #[path = "worker/harness.rs"]
 mod harness;
+#[path = "worker/live.rs"]
+mod live;
 mod support;
 
 use harness::{Lab, success};

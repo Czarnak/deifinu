@@ -11,6 +11,7 @@ mod lists;
 mod live;
 mod plates;
 mod selection;
+pub use selection::PinnedInput;
 #[cfg(test)]
 mod tests;
 
@@ -292,22 +293,6 @@ fn open_input(path: &Path, _project: bool) -> Result<fs::File> {
         );
     }
     Ok(file)
-}
-
-fn read_input(path: &Path, limit: usize, start: Instant) -> Result<Vec<u8>> {
-    let mut file = open_input(path, false)?;
-    let size = file.metadata()?.len();
-    ensure!(
-        size <= limit as u64,
-        "RDF input exceeds the file or cumulative size limit."
-    );
-    let mut bytes = vec![0; size as usize];
-    for chunk in bytes.chunks_mut(64 * 1024) {
-        check(start)?;
-        file.read_exact(chunk)?;
-    }
-    ensure!(file.read(&mut [0])? == 0, "RDF file changed while reading.");
-    Ok(bytes)
 }
 
 struct ImageEntry<'a> {

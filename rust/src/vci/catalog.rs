@@ -1,6 +1,6 @@
-use super::{Workspace, ordinal, screen_root};
+use super::{Workspace, decode_text, ordinal, screen_root};
 use crate::{ordinal_path_key, projection};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -34,7 +34,7 @@ struct Reason<'a> {
     reason: &'static str,
 }
 
-pub(super) fn resolve(ws: &Workspace) -> BTreeMap<String, Screen> {
+pub(super) fn resolve(ws: &Workspace) -> Result<BTreeMap<String, Screen>> {
     let mut by_scope = HashMap::new();
     let mut screens = BTreeMap::new();
     for (path, package) in &ws.packages {
@@ -57,17 +57,9 @@ pub(super) fn resolve(ws: &Workspace) -> BTreeMap<String, Screen> {
 
     for (path, screen) in &mut screens {
         let package = &ws.packages[path];
-        let root = &ws.sources[path].document["Screens"][&screen.name];
-        let mut references = vec![];
-        windows(root, &mut references);
-        for module in package.companions[2..].iter().flatten() {
-            let text = String::from_utf8_lossy(&ws.sources[module].bytes);
-            references.extend(projection::script_targets(&text));
-        }
-
         let mut diagnostics = BTreeSet::new();
         let mut dependencies = BTreeSet::new();
-        for (target, reason) in references {
+        for (target, reason) in references(ws, path, &screen.name)? {
             let Some(name) = target else {
                 diagnostics.insert(format!(
                     "{reason} target is computed or unsupported. Select the target screen manually."
@@ -108,20 +100,56 @@ pub(super) fn resolve(ws: &Workspace) -> BTreeMap<String, Screen> {
             ordinal(&a.path, &b.path).then_with(|| a.reason.cmp(b.reason))
         });
     }
-    screens
+    Ok(screens)
 }
 
-fn windows(node: &Value, out: &mut Vec<(Option<String>, &'static str)>) {
+pub(super) fn scalar_document(text: &str, events: &mut usize) -> Result<Value> {
+    projection::parse_with(text, events, |_, text, _| Value::String(text))
+}
+
+pub(super) fn references(
+    ws: &Workspace,
+    path: &str,
+    name: &str,
+) -> Result<Vec<(Option<String>, &'static str)>> {
+    let source = &ws.sources[path];
+    let raw;
+    let mut targets = Vec::new();
+    windows(&source.document["Screens"][name], &mut targets);
+    if targets
+        .iter()
+        .any(|target| matches!(target, Value::Bool(_) | Value::Number(_) | Value::Null))
+    {
+        // The projection needs typed properties, but screen names use the YAML
+        // scalar spelling (e.g. True, NULL or ~). Revisit only affected screens
+        // from the same bytes already admitted under the workspace event limit.
+        let text = decode_text(&source.bytes).context("Could not decode the SIMATIC SD text.")?;
+        raw = scalar_document(&text, &mut 2_000_000)?;
+        targets.clear();
+        windows(&raw["Screens"][name], &mut targets);
+    }
+    let mut references = Vec::new();
+    for target in targets {
+        match target {
+            Value::String(name) if !name.is_empty() => {
+                references.push((Some(name.clone()), "Screen window"))
+            }
+            Value::Array(_) | Value::Object(_) => references.push((None, "Screen window")),
+            _ => {}
+        }
+    }
+    for module in ws.packages[path].companions[2..].iter().flatten() {
+        let text = String::from_utf8_lossy(&ws.sources[module].bytes);
+        references.extend(projection::script_targets(&text));
+    }
+    Ok(references)
+}
+
+fn windows<'a>(node: &'a Value, out: &mut Vec<&'a Value>) {
     if node["ObjectType"] == "HmiScreenWindow"
         && let Some(target) = node.get("Screen")
     {
-        match target {
-            Value::String(name) if !name.is_empty() => {
-                out.push((Some(name.clone()), "Screen window"))
-            }
-            Value::Array(_) | Value::Object(_) => out.push((None, "Screen window")),
-            _ => {}
-        }
+        out.push(target);
     }
     for key in ["Layers", "Items"] {
         if let Some(children) = node[key].as_object() {

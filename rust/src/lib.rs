@@ -10,6 +10,8 @@ pub mod registry;
 mod timestamps;
 mod values;
 pub mod vci;
+#[cfg(windows)]
+pub mod windows;
 mod wire;
 mod workspace;
 pub use wire::protocol_bytes;

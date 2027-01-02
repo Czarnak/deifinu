@@ -1,4 +1,4 @@
-//! Offline SIMATIC SD and compiled graphics commands.
+//! SIMATIC SD and compiled graphics commands.
 use super::{Vci, parser::BundleOptions, text, usage::EOL};
 use anyhow::{Context, Result, bail};
 use deifinu::{
@@ -19,20 +19,23 @@ impl Vci {
                 workspace,
                 destination,
                 options,
-            } => match output_check
-                .and_then(|()| publish(&workspace, &destination, &options, data_root))
-            {
-                Ok((path, graphics)) => {
-                    published(&path, &graphics, options.json).with_context(|| {
-                        format!(
-                            "The bundle was published to {}. Inspect it before retrying.",
-                            path.display()
-                        )
-                    })
-                }
-                Err(error) => failed(&error, options.json),
-            },
+            } => report(
+                output_check.and_then(|()| publish(&workspace, &destination, &options, data_root)),
+                options.json,
+            ),
         }
+    }
+}
+
+pub(super) fn report(result: Result<(PathBuf, Value)>, json: bool) -> Result<bool> {
+    match result {
+        Ok((path, graphics)) => published(&path, &graphics, json).with_context(|| {
+            format!(
+                "The bundle was published to {}. Inspect it before retrying.",
+                path.display()
+            )
+        }),
+        Err(error) => failed(&error, json),
     }
 }
 
@@ -118,16 +121,12 @@ fn publish(
         .map(Saved::open_compiled)
         .transpose()?;
     let workspace = read_workspace(path)?;
-    let registry = options
-        .registry
-        .as_deref()
-        .map(Registry::open)
-        .transpose()?;
-    let bundle = workspace.build_for_output(
+    let bundle = build(
+        &workspace,
+        &target,
         &options.screen,
         &options.exclude,
-        registry.as_ref().map(|r| r as &dyn vci::Registry),
-        &target,
+        registry(options)?.as_ref(),
         saved.as_ref(),
     )?;
     let (bundle, graphics) = match saved {
@@ -138,6 +137,27 @@ fn publish(
         super::outputs::check_output(target.resolved(), data)?;
     }
     Ok((bundle.publish_to(&target)?, graphics))
+}
+
+pub(super) fn registry(options: &BundleOptions) -> Result<Option<Registry>> {
+    options.registry.as_deref().map(Registry::open).transpose()
+}
+
+pub(super) fn build(
+    workspace: &Workspace,
+    target: &vci::BundleDestination,
+    selected: &[String],
+    excluded: &[String],
+    registry: Option<&Registry>,
+    saved: Option<&Saved>,
+) -> Result<vci::Bundle> {
+    workspace.build_for_output(
+        selected,
+        excluded,
+        registry.map(|r| r as &dyn vci::Registry),
+        target,
+        saved,
+    )
 }
 
 fn failed(error: &anyhow::Error, json: bool) -> Result<bool> {

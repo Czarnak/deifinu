@@ -5,7 +5,9 @@ use std::ffi::OsString;
 use std::time::SystemTime;
 
 mod context;
+mod pin;
 pub(super) use context::has_unsaved_context;
+pub use pin::PinnedInput;
 #[cfg(test)]
 mod tests;
 
@@ -124,10 +126,10 @@ impl Saved {
 }
 
 #[derive(Clone, PartialEq)]
-struct FileStamp {
+pub(super) struct FileStamp {
     length: u64,
     modified: SystemTime,
-    digest: [u8; 32],
+    pub(super) digest: [u8; 32],
 }
 
 #[derive(Clone, PartialEq)]
@@ -347,6 +349,23 @@ fn relative_paths(saved: &Path, start: Instant) -> Result<Vec<String>> {
         }
     }
     Ok(names)
+}
+
+// Discovery needs only the catalogue fingerprint and the small manifest.
+// Retain the exact bytes that were fingerprinted when decoding the latter.
+pub(super) fn live_fingerprint(
+    path: &Path,
+    project: bool,
+    remaining: &mut u64,
+    start: Instant,
+    manifest: Option<&mut Vec<u8>>,
+) -> Result<FileStamp> {
+    let retain = manifest.map(|bytes| Retain {
+        bytes,
+        limit: 2 * MIB,
+        optional_image: false,
+    });
+    fingerprint(path, project, remaining, start, retain)
 }
 
 fn fingerprint(

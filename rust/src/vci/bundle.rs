@@ -9,9 +9,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 
+#[cfg(test)]
+mod tests;
+
 pub struct Bundle {
     pub files: BTreeMap<String, Vec<u8>>,
     pub(super) workspace: PathBuf,
+    // The exported VCI directory is separate from the attached TIA project.
+    // Both remain protected if publication happens after the workspace closes.
+    pub(super) live_project: Option<PathBuf>,
+    live_compiled: bool,
     // Keep nested dependencies tied to the same selection as direct links.
     // Immutable entry bytes are shared, even when the registry is later changed.
     pub(crate) registry: Option<crate::registry::Registry>,
@@ -23,7 +30,11 @@ impl Bundle {
     /// Never label data from a different VCI selection as the inspected pair.
     pub(crate) fn check_workspace(&self, workspace: &Workspace) -> Result<()> {
         ensure!(
-            workspace.from_folder() && self.workspace == workspace.root,
+            (workspace.from_folder()
+                || workspace.live_compiled && workspace.live_project.is_some())
+                && self.workspace == workspace.root
+                && self.live_project == workspace.live_project
+                && self.live_compiled == workspace.live_compiled,
             "Choose the original folder workspace."
         );
         for (path, bytes) in &self.files {
@@ -69,7 +80,41 @@ const INVENTORY: &str = "reports/inventory.json";
 static LANGUAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$").unwrap());
 
+fn device_profile(identifier: Option<&str>) -> Option<&'static str> {
+    const PC_RUNTIME: &str = "OrderNumber:6AV2 155-xxxxx-xxxx";
+    let identifier = identifier?;
+    if identifier == "System:Device.PC" || identifier == PC_RUNTIME {
+        return Some("PcRuntime");
+    }
+    // Version.TryParse accepts two to four nonnegative Int32 components.
+    let version = identifier.strip_prefix(PC_RUNTIME)?.strip_prefix('/')?;
+    let mut count = 0;
+    for component in version.split('.') {
+        count += 1;
+        if count > 4 || component.trim_ascii().parse::<i32>().ok()? < 0 {
+            return None;
+        }
+    }
+    (count >= 2).then_some("PcRuntime")
+}
+
 impl Workspace {
+    /// The CLI and the bundle inventory report the same live selection warning.
+    pub fn live_warning(&self) -> Option<(&'static str, &'static str)> {
+        self.live_project.as_ref()?;
+        Some(if self.live_compiled {
+            (
+                "compiled-freshness-unverified",
+                "The selected Saved compile may differ from the live export. A live read cannot verify its freshness from export file timestamps.",
+            )
+        } else {
+            (
+                "live-compiled-device-unconfirmed",
+                "The live bundle has no compiled graphics or lists. Choose the Saved folder for the selected HMI device to include them.",
+            )
+        })
+    }
+
     /// An empty CLI selection requests every valid screen.
     pub(crate) fn device_for_saved(&self, path: &str) -> Result<&str> {
         self.packages
@@ -101,7 +146,13 @@ impl Workspace {
     ) -> Result<Bundle> {
         // The archive validates its outer destination before selecting screens.
         // Folder writes validate after selection. Both precede compiled pairing.
-        let validate = || destination.check(&self.root, compiled.map(|saved| saved.snapshot()));
+        let validate = || {
+            destination.check(
+                &self.root,
+                self.live_project.as_deref(),
+                compiled.map(|saved| saved.snapshot()),
+            )
+        };
         if destination.zip {
             validate()?;
         }
@@ -140,6 +191,8 @@ impl Workspace {
         let mut bundle = Bundle {
             files: BTreeMap::new(),
             workspace: self.root.clone(),
+            live_project: self.live_project.clone(),
+            live_compiled: self.live_compiled,
             compiled: None,
             registry: registry.and_then(Registry::snapshot),
             registry_pins: registry.map(Registry::pins).unwrap_or_default(),
@@ -165,20 +218,23 @@ impl Workspace {
             .iter()
             .map(|s| &self.packages[s.path].scope)
             .collect::<HashSet<_>>();
-        let mut diagnostics: Vec<_> = self
-            .diagnostics
-            .iter()
-            .filter(|d| {
-                d.code == "live-compiled-device-unconfirmed"
-                    || resources.paths.contains(d.path.as_str())
-                    || (!self.screens.contains_key(&d.path)
-                        && self
-                            .packages
-                            .get(&d.path)
-                            .is_some_and(|p| scopes.contains(&p.scope)))
-            })
-            .cloned()
-            .collect();
+        let mut diagnostics = Vec::new();
+        if let Some((code, message)) = self.live_warning() {
+            diagnostics.push(Diagnostic::new(code, INVENTORY, message));
+        }
+        diagnostics.extend(
+            self.diagnostics
+                .iter()
+                .filter(|d| {
+                    resources.paths.contains(d.path.as_str())
+                        || (!self.screens.contains_key(&d.path)
+                            && self
+                                .packages
+                                .get(&d.path)
+                                .is_some_and(|p| scopes.contains(&p.scope)))
+                })
+                .cloned(),
+        );
         let mut faceplates = Faceplates {
             registry,
             ..Default::default()
@@ -265,7 +321,10 @@ impl Workspace {
             "name": "Unified VCI session",
             "createdAt": crate::timestamps::now(),
             "producer": { "name": "Deifinu", "version": crate::product_version() },
-            "source": { "tiaVersion": "V21.1", "project":null, "hmiDevice":hmi_device, "deviceType":null },
+            "source": {
+                "tiaVersion": "V21.1", "project":null, "hmiDevice":hmi_device,
+                "deviceType":device_profile(self.live_device_type.as_deref())
+            },
             "languages": languages, "registry":registry.map(Registry::name),
             "contents": {
                 "screens":views, "sources":sources, "resources":resource_paths, "inventory":INVENTORY,

@@ -1,16 +1,83 @@
 //! Discover compiles only inside the attached project. A matching screen name
 //! corroborates a device, but cannot distinguish two stations using a template.
 use super::*;
-use crate::hash::sha256_hex;
+use crate::vci::Workspace;
+use selection::{FileStamp, live_fingerprint};
+
+#[cfg(test)]
+mod tests;
+
+const AMBIGUOUS: &str = "The selected live HMI software could also belong to another Saved device.";
+const UNVERIFIED: &str =
+    "The Saved compile could not be corroborated for the selected live station and HMI software.";
+const CONFLICT: &str =
+    "The selected Saved compile does not match the expected project or HMI software.";
+
+impl PinnedInput {
+    /// Only the folder chosen before attachment is eligible. A different
+    /// catalogue matching the software name can never replace that selection.
+    pub fn bind(
+        &self,
+        project: &Path,
+        station: &str,
+        software: &str,
+        workspace: &Workspace,
+    ) -> Result<Saved> {
+        let project = std::path::absolute(project)?;
+        ensure!(
+            project.is_file(),
+            "The expected engineering project file could not be located."
+        );
+        unlinked(&project)?;
+        let project = project.canonicalize()?;
+        let parent = project.parent().context("Missing project directory.")?;
+        let (root, inputs) = self.selected(parent)?;
+        self.verify()?;
+        let workspace = workspace.live_inputs(parent, station, software)?;
+        let start = Instant::now();
+        let mut saved = read(root, ReadMode::Bundle, start)?;
+        ensure!(
+            &saved.stamp.inputs == inputs,
+            "The selected Saved folder changed while reading."
+        );
+        let info = identity::manifest(saved.files.get(MANIFEST).context(UNVERIFIED)?)?;
+        let name = project
+            .file_stem()
+            .and_then(|v| v.to_str())
+            .context(UNVERIFIED)?;
+        ensure!(
+            info.project.as_deref().is_none_or(|p| p == name)
+                && info.software.as_deref().is_none_or(|s| s == software),
+            CONFLICT
+        );
+        ensure!(
+            saved
+                .identity
+                .screen
+                .values()
+                .any(|name| workspace.names.contains(name)),
+            "The VCI workspace and selected Saved folder have no matching screen names."
+        );
+        ensure!(
+            info.project.is_some() && info.software.is_some(),
+            UNVERIFIED
+        );
+        let discovery = Discovery::scan(&project, software, start)?;
+        discovery.check_selection(&saved)?;
+        saved.stamp.live = Some(Box::new(discovery));
+        saved.stamp.workspace = Some(workspace);
+        Ok(saved)
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Discovery {
     project: PathBuf,
-    project_digest: [u8; 32],
+    project_stamp: FileStamp,
     software: String,
     selected: PathBuf,
     // Include all candidates so a new or changed sibling invalidates the match.
-    candidates: BTreeMap<PathBuf, (String, String)>,
+    candidates: BTreeMap<PathBuf, (FileStamp, FileStamp)>,
 }
 
 impl Discovery {
@@ -27,7 +94,7 @@ impl Discovery {
                     s.to_ascii_lowercase().starts_with("ap")
                         && s.as_bytes().get(2).is_some_and(u8::is_ascii_digit)
                 }),
-            "The open project has no recognized engineering file."
+            "The expected engineering project file could not be located."
         );
         unlinked(project)?;
         let folder = project
@@ -42,28 +109,8 @@ impl Discovery {
 
         // The engineering file may be open for writing in Portal. Fingerprint
         // it with read/write sharing, without parsing it.
-        let mut file = open_input(project, true)?;
-        let meta = file.metadata()?;
-        let mut remaining = 512 * MIB;
-        ensure!(
-            meta.is_file() && meta.len() <= remaining as u64,
-            "Invalid or oversized project file."
-        );
-        let mut digest = Sha256::new();
-        let mut buf = vec![0; 64 * 1024];
-        let mut size = meta.len() as usize;
-        while size > 0 {
-            check(start)?;
-            let chunk = size.min(buf.len());
-            file.read_exact(&mut buf[..chunk])?;
-            digest.update(&buf[..chunk]);
-            size -= chunk;
-        }
-        ensure!(
-            file.read(&mut [0])? == 0 && file.metadata()?.modified()? == meta.modified()?,
-            "The project changed during discovery."
-        );
-        remaining -= meta.len() as usize;
+        let mut remaining = 512 * MIB as u64;
+        let project_stamp = live_fingerprint(project, true, &mut remaining, start, None)?;
         let mut selected = None;
         let mut candidates = BTreeMap::new();
         for (index, entry) in fs::read_dir(folder)?.enumerate() {
@@ -89,38 +136,44 @@ impl Discovery {
                 continue;
             }
             ensure!(candidates.len() < 128, "Too many Saved HMI devices.");
-            unlinked(&catalog)?;
-            let catalog = read_input(&catalog, remaining.min(32 * MIB), start)?;
-            remaining -= catalog.len();
+            let catalog = live_fingerprint(&catalog, false, &mut remaining, start, None)?;
             let path = saved.join(MANIFEST);
-            unlinked(&path).context("A Saved HMI device has no accessible compile manifest.")?;
-            let manifest = read_input(&path, remaining.min(2 * MIB), start)?;
-            remaining -= manifest.len();
+            ensure!(path.is_file(), AMBIGUOUS);
+            let mut manifest = Vec::new();
+            let stamp = live_fingerprint(&path, false, &mut remaining, start, Some(&mut manifest))?;
             let info = identity::manifest(&manifest)?;
-            if info
-                .software
-                .context("A Saved device has no HMI software identity.")?
-                == software
-            {
-                ensure!(
-                    selected.is_none(),
-                    "Multiple Saved devices identify the selected HMI software."
-                );
-                ensure!(
-                    info.project.as_deref() == Some(name),
-                    "Saved project identity is missing or does not match."
-                );
+            if info.software.context(AMBIGUOUS)? == software {
+                ensure!(selected.is_none(), AMBIGUOUS);
+                ensure!(info.project.as_deref() == Some(name), CONFLICT);
                 selected = Some(saved.clone());
             }
-            candidates.insert(saved, (sha256_hex(&catalog), sha256_hex(&manifest)));
+            candidates.insert(saved, (catalog, stamp));
         }
         Ok(Self {
             project: project.to_owned(),
-            project_digest: digest.finalize().into(),
+            project_stamp,
             software: software.to_owned(),
             selected: selected.context("No Saved compile matches the selected HMI software.")?,
             candidates,
         })
+    }
+
+    pub(super) fn project_folder(&self) -> Result<&Path> {
+        self.project.parent().context("Missing project directory.")
+    }
+
+    fn check_selection(&self, saved: &Saved) -> Result<()> {
+        let (catalog, manifest) = &self.candidates[&self.selected];
+        ensure!(
+            self.selected.canonicalize()? == saved.path()
+                && saved
+                    .files
+                    .get(MANIFEST)
+                    .is_some_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == manifest.digest)
+                && <[u8; 32]>::from(Sha256::digest(&saved.files[IDENTIFICATION])) == catalog.digest,
+            "Saved identity changed during discovery."
+        );
+        Ok(())
     }
 
     pub(super) fn verify(&self, start: Instant) -> Result<()> {
@@ -139,15 +192,7 @@ impl Saved {
         let discovery = Discovery::scan(project, software, start)?;
         let path = &discovery.selected;
         let mut saved = read(path, ReadMode::Full, start)?;
-        let (catalog, manifest) = &discovery.candidates[path];
-        ensure!(
-            saved
-                .files
-                .get(MANIFEST)
-                .is_some_and(|bytes| sha256_hex(bytes) == *manifest)
-                && sha256_hex(&saved.files[IDENTIFICATION]) == *catalog,
-            "Saved identity changed during discovery."
-        );
+        discovery.check_selection(&saved)?;
         saved.stamp.live = Some(Box::new(discovery));
         Ok(saved)
     }

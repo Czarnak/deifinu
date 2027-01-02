@@ -1,19 +1,14 @@
 //! Stage the renderer's output in exclusive siblings, then install both
 //! without replacing existing files. Roll back through the original handles.
-use crate::startup::workspaces::paths;
+use crate::startup::workspaces::paths::{self, delete_on_close, rename_new};
 use anyhow::{Context, Result, ensure};
 use std::fs::File;
 use std::io;
-use std::mem::offset_of;
-use std::os::windows::ffi::OsStrExt;
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 use windows_sys::Win32::Storage::FileSystem::{
-    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE,
-    FILE_RENAME_INFO, FILE_SHARE_READ, FileDispositionInfo, FileRenameInfo,
-    SetFileInformationByHandle,
+    DELETE, FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_SHARE_READ,
 };
 
 #[cfg(test)]
@@ -122,55 +117,6 @@ fn install(file: &File, destination: &Path) -> io::Result<()> {
     if let Err(error) = rename_new(file, destination) {
         arm(file)?;
         return Err(error);
-    }
-    Ok(())
-}
-
-fn rename_new(file: &File, destination: &Path) -> io::Result<()> {
-    let name: Vec<_> = destination.as_os_str().encode_wide().collect();
-    let name_bytes = size_of_val(name.as_slice());
-    let len = size_of::<FILE_RENAME_INFO>() + name_bytes;
-    let buffer_len = u32::try_from(len).map_err(|_| io::ErrorKind::InvalidInput)?;
-    // Pointer-aligned, zeroed storage leaves ReplaceIfExists false and
-    // RootDirectory null. FileName is the variable-length final member.
-    let mut storage = vec![0usize; len.div_ceil(size_of::<usize>())];
-    let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    // SAFETY: storage covers the header, UTF-16 bytes and a trailing zero.
-    // Its alignment matches FILE_RENAME_INFO. The file owns the exclusive
-    // handle, and both buffers stay live through the synchronous call.
-    let ok = unsafe {
-        (*info).FileNameLength = name_bytes as u32;
-        let path = info
-            .byte_add(offset_of!(FILE_RENAME_INFO, FileName))
-            .cast::<u16>();
-        std::ptr::copy_nonoverlapping(name.as_ptr(), path, name.len());
-        SetFileInformationByHandle(
-            file.as_raw_handle(),
-            FileRenameInfo,
-            info.cast(),
-            buffer_len,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-fn delete_on_close(file: &File, delete: bool) -> io::Result<()> {
-    let info = FILE_DISPOSITION_INFO { DeleteFile: delete };
-    // SAFETY: file owns the handle for the call and info is the structure
-    // required by FileDispositionInfo, with its exact byte size.
-    let ok = unsafe {
-        SetFileInformationByHandle(
-            file.as_raw_handle(),
-            FileDispositionInfo,
-            (&raw const info).cast(),
-            size_of::<FILE_DISPOSITION_INFO>() as u32,
-        )
-    };
-    if ok == 0 {
-        return Err(io::Error::last_os_error());
     }
     Ok(())
 }

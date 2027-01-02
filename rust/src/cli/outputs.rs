@@ -73,7 +73,7 @@ impl Command {
     }
 }
 
-fn inside(path: &Path, root: &Path) -> bool {
+pub(super) fn inside(path: &Path, root: &Path) -> bool {
     path.ancestors().any(|ancestor| {
         #[cfg(windows)]
         {
@@ -88,7 +88,7 @@ fn inside(path: &Path, root: &Path) -> bool {
 
 // Resolve existing ancestors, including a final file link. An unresolved
 // link must not be mistaken for an ordinary missing destination.
-fn resolve(path: &Path) -> Result<PathBuf> {
+pub(super) fn resolve(path: &Path) -> Result<PathBuf> {
     for parent in path.ancestors() {
         match parent.symlink_metadata() {
             Ok(_) => {

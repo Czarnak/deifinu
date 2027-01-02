@@ -2,6 +2,7 @@
 //! The catalog and exported projections are always derived from that same snapshot.
 mod bundle;
 mod catalog;
+pub mod live;
 mod pairing;
 mod publish;
 mod readiness;
@@ -102,6 +103,9 @@ struct Inventory {
 pub struct Workspace {
     from_folder: bool,
     requested_root: Option<PathBuf>,
+    live_project: Option<PathBuf>,
+    live_device_type: Option<String>,
+    live_compiled: bool,
     live_saved: Option<Box<crate::rdf::Saved>>,
     root: PathBuf,
     sources: BTreeMap<String, Source>,
@@ -143,7 +147,6 @@ impl Workspace {
 
     /// Consume the exact bytes verified against a worker manifest. The live
     /// project directory remains off limits as a bundle destination.
-    #[cfg(test)]
     pub(crate) fn from_capture(
         root: PathBuf,
         mut files: BTreeMap<String, Vec<u8>>,
@@ -152,11 +155,12 @@ impl Workspace {
             root,
             ..Self::default()
         };
-        let names = files
+        let mut names: Vec<_> = files
             .keys()
             .filter(|p| is_source(&p.to_ascii_lowercase()))
             .cloned()
             .collect();
+        names.sort_unstable_by(|a, b| ordinal(a, b));
         ws.index(names, |path, _| {
             files.remove(path).context("Missing verified source")
         })?;
@@ -258,13 +262,7 @@ impl Workspace {
         let mut files = Self::project_paths(paths)?;
         files.sort_unstable_by(|a, b| ordinal(a, b));
         let mut ws = Self::default();
-        ws.read_sources(
-            files,
-            |path, _| read(path),
-            |text, events| {
-                projection::parse_with(text, events, |_, scalar, _| Value::String(scalar))
-            },
-        )?;
+        ws.read_sources(files, |path, _| read(path), catalog::scalar_document)?;
         let mut sources: Vec<_> = ws.sources.into_iter().collect();
         sources.sort_unstable_by(|(a, _), (b, _)| ordinal(a, b));
         for (path, source) in sources {
@@ -287,7 +285,7 @@ impl Workspace {
     ) -> Result<()> {
         self.read_sources(files, read, projection::parse)?;
         self.index_packages();
-        self.screens = catalog::resolve(self);
+        self.screens = catalog::resolve(self)?;
         Ok(())
     }
 
