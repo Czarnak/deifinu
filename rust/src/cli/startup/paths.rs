@@ -23,6 +23,7 @@ const PORTABLE_ERROR: &str = "Deifinu cannot write in this portable folder. Extr
 const PATH_ERROR: &str = "Deifinu could not determine the application storage folders.";
 
 pub(super) struct Paths {
+    pub(super) packaged: bool,
     pub(super) data_root: PathBuf,
     pub(super) settings_root: PathBuf,
     pub(super) coordination_root: Option<PathBuf>,
@@ -55,6 +56,7 @@ impl Paths {
                     .and_then(|()| probe(&data_root))
                     .map_err(|_| PORTABLE_ERROR)?;
                 return Ok(Self {
+                    packaged: true,
                     settings_root: data_root.clone(),
                     coordination_root: Some(data_root.clone()),
                     portable_root: Some(root.into()),
@@ -69,6 +71,7 @@ impl Paths {
             && manifest::verified(&installed, app)
         {
             return Ok(Self {
+                packaged: true,
                 data_root: installed.clone(),
                 settings_root: roaming.join("Deifinu"),
                 coordination_root: Some(installed),
@@ -85,6 +88,7 @@ impl Paths {
             .any(|p| windows::same_path(p, &installed));
         let data_root = local.join("Deifinu.Dev");
         Ok(Self {
+            packaged: false,
             settings_root: data_root.clone(),
             coordination_root: inside.then_some(installed),
             portable_root: None,

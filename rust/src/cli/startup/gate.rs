@@ -57,7 +57,7 @@ impl Drop for Lease {
 pub(super) fn enter(coordination_root: &Path, installation_root: &Path) -> Result<Lease, String> {
     enter_with(coordination_root, installation_root, |image| {
         // An inaccessible updater might be the elevated process for this install.
-        running_updater(image).unwrap_or(true)
+        running_image(image).unwrap_or(true)
     })
 }
 
@@ -285,7 +285,7 @@ fn creation_ticks(process: &OwnedHandle) -> io::Result<i64> {
     Ok(ticks + FILETIME_EPOCH)
 }
 
-fn running_updater(image: &Path) -> io::Result<bool> {
+pub(crate) fn running_image(image: &Path) -> io::Result<bool> {
     // SAFETY: TH32CS_SNAPPROCESS requests a system-wide snapshot, with no pointer inputs.
     let raw = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
     if raw == INVALID_HANDLE_VALUE {
@@ -297,7 +297,11 @@ fn running_updater(image: &Path) -> io::Result<bool> {
         dwSize: size_of::<PROCESSENTRY32W>() as u32,
         ..Default::default()
     };
-    let updater: Vec<_> = "Update.exe".encode_utf16().collect();
+    let executable: Vec<_> = image
+        .file_name()
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .encode_wide()
+        .collect();
     // SAFETY: snapshot is valid, and entry is a correctly sized writable structure.
     let mut found = unsafe { Process32FirstW(snapshot.as_raw_handle(), &mut entry) };
     while found != 0 {
@@ -306,7 +310,7 @@ fn running_updater(image: &Path) -> io::Result<bool> {
             .split(|&ch| ch == 0)
             .next()
             .unwrap_or_default();
-        if name.len() == updater.len() && ordinal_equal(name, &updater)? {
+        if name.len() == executable.len() && ordinal_equal(name, &executable)? {
             let process = open_process(entry.th32ProcessID)?;
             if !exited(&process)? && same_image(&process, image)? {
                 return Ok(true);
@@ -338,7 +342,7 @@ fn same_image(process: &OwnedHandle, image: &Path) -> io::Result<bool> {
 }
 
 // Win32 image names can omit the verbatim prefix present on a portable root.
-// Compare the supplied paths without requiring Update.exe to still be on disk.
+// Compare the supplied paths without requiring the image to still be on disk.
 fn image_units(path: &Path) -> Vec<u16> {
     let mut units: Vec<_> = path.as_os_str().encode_wide().collect();
     if let Some(Component::Prefix(prefix)) = path.components().next() {

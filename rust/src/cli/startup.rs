@@ -4,6 +4,8 @@ mod gate;
 mod log;
 mod paths;
 pub(crate) mod workspaces;
+pub(crate) use gate::running_image;
+pub(crate) use log::{WorkerEvent, WorkerLog};
 
 use std::path::PathBuf;
 
@@ -13,6 +15,7 @@ pub(super) fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
 
 pub(super) struct Session {
     log: log::Log,
+    pub packaged: bool,
     pub data_root: PathBuf,
     _lease: Option<gate::Lease>,
 }
@@ -30,9 +33,14 @@ impl Session {
         let log = log::Log::start(&paths.data_root);
         Ok(Self {
             log,
+            packaged: paths.packaged,
             data_root: paths.data_root,
             _lease: lease,
         })
+    }
+
+    pub(crate) fn worker_log(&self) -> WorkerLog {
+        self.log.worker()
     }
 
     pub fn finish(&self, status: u8) {

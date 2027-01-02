@@ -37,6 +37,7 @@ fn only_the_verified_current_installation_uses_roaming_settings() {
         fs::write(current.join("sq.version"), version).unwrap();
         let paths = detect(root, &current);
         assert_eq!(paths.data_root, root.join("local/DeifinuDesktop"));
+        assert!(paths.packaged);
         assert_eq!(paths.coordination_root.as_ref(), Some(&paths.data_root));
         assert_eq!(paths.settings_root, root.join("roaming/Deifinu"));
         assert!(!paths.settings_root.exists());
@@ -61,6 +62,7 @@ fn only_the_verified_current_installation_uses_roaming_settings() {
         fs::write(current.join("sq.version"), invalid).unwrap();
         let paths = detect(root, &current);
         assert_eq!(paths.data_root, root.join("local/Deifinu.Dev"));
+        assert!(!paths.packaged);
         assert_eq!(
             paths.coordination_root,
             Some(root.join("local/DeifinuDesktop"))
@@ -105,6 +107,7 @@ fn portable_marker_precedes_installation_and_probes_leave_no_files() {
         fs::write(base.join(".portable"), []).unwrap();
         let paths = detect(root, &current);
         assert_eq!(paths.portable_root.as_deref(), Some(base));
+        assert!(paths.packaged);
         assert_eq!(paths.data_root, base.join("data"));
         assert_eq!(paths.settings_root, paths.data_root);
         assert_eq!(paths.coordination_root.as_ref(), Some(&paths.data_root));

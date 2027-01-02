@@ -15,10 +15,41 @@ const FILE_LIMIT: usize = 5;
 const BYTE_LIMIT: u64 = 5_000_000;
 const STAMP_FORMAT: &str = "%Y%m%dT%H%M%S%3fZ";
 
-// Two startup events at most. The worker accepts only a timestamp and exit
-// status so command arguments, project paths and errors never enter the log.
+// The channel accepts only typed events. Command arguments, paths, request
+// payloads, worker stderr and error messages never enter the log.
+enum Event {
+    Worker(Uuid, WorkerEvent),
+    Finish(u8),
+}
+
+pub(crate) enum WorkerEvent {
+    Started,
+    StartFailed,
+    StandardError,
+    Exited(Option<i32>),
+}
+
+pub(crate) struct WorkerLog {
+    events: SyncSender<(Timestamp, Event)>,
+    session: Uuid,
+}
+
+impl WorkerLog {
+    pub(crate) fn record(&self, event: WorkerEvent) {
+        if matches!(event, WorkerEvent::Started)
+            && !std::env::var("DEIFINU_LOG_LEVEL")
+                .is_ok_and(|level| level.eq_ignore_ascii_case("verbose"))
+        {
+            return;
+        }
+        let _ = self
+            .events
+            .try_send((Timestamp::now(), Event::Worker(self.session, event)));
+    }
+}
+
 pub(super) struct Log {
-    exit: SyncSender<(Timestamp, u8)>,
+    events: SyncSender<(Timestamp, Event)>,
     flushed: Receiver<()>,
 }
 
@@ -26,24 +57,56 @@ impl Log {
     pub(super) fn start(data_root: &Path) -> Self {
         let root = data_root.to_owned();
         let start = Timestamp::now();
-        let (exit, status) = mpsc::sync_channel(1);
+        let (events, status) = mpsc::sync_channel(32);
         let (done, flushed) = mpsc::sync_channel(1);
         let _ = thread::Builder::new().spawn(move || {
             write_record(&root, start, None);
-            if let Ok((time, code)) = status.recv()
-                && code != 0
-            {
-                write_record(&root, time, Some(code));
+            while let Ok((time, event)) = status.recv() {
+                match event {
+                    Event::Worker(id, event) => write_worker(&root, time, id, event),
+                    Event::Finish(code) => {
+                        if code != 0 {
+                            write_record(&root, time, Some(code));
+                        }
+                        break;
+                    }
+                }
             }
             let _ = done.send(());
         });
-        Self { exit, flushed }
+        Self { events, flushed }
+    }
+
+    pub(super) fn worker(&self) -> WorkerLog {
+        WorkerLog {
+            events: self.events.clone(),
+            session: Uuid::new_v4(),
+        }
     }
 
     pub(super) fn finish(&self, exit_code: u8) {
-        let _ = self.exit.try_send((Timestamp::now(), exit_code));
+        let _ = self
+            .events
+            .try_send((Timestamp::now(), Event::Finish(exit_code)));
         let _ = self.flushed.recv_timeout(Duration::from_millis(200));
     }
+}
+
+fn write_worker(root: &Path, time: Timestamp, id: Uuid, event: WorkerEvent) {
+    let (name, level, code) = match event {
+        WorkerEvent::Started => ("workerStarted", "verbose", None),
+        WorkerEvent::StartFailed => ("workerStartFailed", "error", None),
+        WorkerEvent::StandardError => ("workerStandardError", "information", None),
+        WorkerEvent::Exited(code) => ("workerExited", "information", code),
+    };
+    let mut record = json!({
+        "timestampUtc": format!("{:.7}", time.display_with_offset(Offset::UTC)),
+        "level":level, "host":"cli", "event":name, "workerSession":id.to_string()
+    });
+    if let Some(code) = code {
+        record["exitCode"] = json!(code);
+    }
+    let _ = append(root, Timestamp::now(), format!("{record}\n").as_bytes());
 }
 
 fn write_record(root: &Path, time: Timestamp, failure: Option<u8>) {

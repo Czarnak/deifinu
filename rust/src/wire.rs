@@ -82,7 +82,7 @@ pub(crate) fn write(writer: impl Write, value: &impl Serialize) -> serde_json::R
     ))
 }
 
-pub(crate) fn protocol_bytes(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+pub fn protocol_bytes(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     value.serialize(&mut serde_json::Serializer::with_formatter(
         &mut buffer,

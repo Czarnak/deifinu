@@ -20,7 +20,7 @@ fn unsafe_path() -> io::Error {
 }
 
 // Call only with all ancestors already pinned.
-pub(super) fn pin_child(dir: &Path) -> io::Result<File> {
+pub(crate) fn pin_child(dir: &Path) -> io::Result<File> {
     // Metadata-only handles do not deny renames. Request traversal on each
     // movable component without requiring directory listing rights on ancestors.
     let access = if dir.parent().is_none() {

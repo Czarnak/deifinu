@@ -343,7 +343,7 @@ fn selects_a_definition_then_embeds_it_in_a_viewable_bundle() {
 }
 
 #[test]
-fn offline_candidate_rejects_worker_and_live_commands_before_dispatch() {
+fn missing_worker_and_unrecognized_legacy_capture_fail_without_writes() {
     let dir = tempfile::tempdir().unwrap();
     let capture = [
         "live",
@@ -361,6 +361,16 @@ fn offline_candidate_rejects_worker_and_live_commands_before_dispatch() {
     ];
     let worker = run(dir.path(), &["worker", "ping"], 1);
     assert!(worker.stdout.is_empty());
+    #[cfg(windows)]
+    {
+        let error = String::from_utf8_lossy(&worker.stderr);
+        assert!(
+            error.starts_with("Error (worker_crashed): Could not prepare the worker:"),
+            "{error}"
+        );
+        assert!(error.contains("The bundled worker directory"));
+    }
+    #[cfg(not(windows))]
     assert!(String::from_utf8_lossy(&worker.stderr).contains("unavailable"));
     {
         let args = &capture[..];

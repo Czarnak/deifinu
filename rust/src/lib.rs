@@ -12,11 +12,12 @@ mod values;
 pub mod vci;
 mod wire;
 mod workspace;
+pub use wire::protocol_bytes;
 
 /// Key for case-insensitive ordinal path sets. Case changes must stay
 /// one-to-one (e.g. sharp s is distinct from "SS"). The managed comparer
 /// also keeps dotless i and long s separate from their ASCII counterparts.
-pub(crate) fn ordinal_path_key(path: &str) -> String {
+pub fn ordinal_path_key(path: &str) -> String {
     path.chars()
         .map(|ch| {
             let mut upper = ch.to_uppercase();

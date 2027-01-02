@@ -6,8 +6,42 @@ use tempfile::tempdir;
 // the writer to finish before they read or replace files in the fixture.
 fn write_session(data: &Path, code: u8) {
     let log = Log::start(data);
-    log.exit.send((Timestamp::now(), code)).unwrap();
+    log.events
+        .send((Timestamp::now(), Event::Finish(code)))
+        .unwrap();
     log.flushed.recv_timeout(Duration::from_secs(30)).unwrap();
+}
+
+#[test]
+fn worker_session_is_correlated_without_payloads_or_error_text() {
+    let data = tempdir().unwrap();
+    let log = Log::start(data.path());
+    let worker = log.worker();
+    worker.record(WorkerEvent::StandardError);
+    worker.record(WorkerEvent::Exited(Some(-1)));
+    log.events
+        .send((Timestamp::now(), Event::Finish(0)))
+        .unwrap();
+    log.flushed.recv_timeout(Duration::from_secs(30)).unwrap();
+    let file = fs::read_dir(data.path().join("logs"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let records: Vec<Value> = fs::read_to_string(file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 3);
+    for row in &records[1..] {
+        assert_eq!(row["workerSession"], worker.session.to_string());
+    }
+    assert_eq!(records[1]["event"], "workerStandardError");
+    assert_eq!(records[1].as_object().unwrap().len(), 5);
+    assert_eq!(records[2]["event"], "workerExited");
+    assert_eq!(records[2]["exitCode"], -1);
 }
 
 fn seed(data: &Path, stamp: &str, bytes: &[u8]) -> PathBuf {

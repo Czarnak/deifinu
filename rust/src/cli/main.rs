@@ -7,6 +7,8 @@ mod render;
 mod startup;
 mod usage;
 mod vci;
+#[cfg(windows)]
+mod worker;
 
 use anyhow::Result;
 use parser::Integration;
@@ -70,16 +72,23 @@ enum Faceplates {
     },
 }
 
+struct Host<'a> {
+    data_root: Option<&'a Path>,
+    #[cfg(windows)]
+    session: &'a startup::Session,
+}
+
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }
 
 impl Command {
-    fn run(self, data_root: Option<&Path>) -> Result<u8> {
+    fn run(self, host: &Host<'_>) -> Result<u8> {
+        let data_root = host.data_root;
         let output_check = data_root.map_or(Ok(()), |root| self.check_outputs(root));
         let success = match self {
             Self::Doctor { json } => deifinu::doctor::run(json),
-            Self::Integration(operation) => return integration(operation, output_check, data_root),
+            Self::Integration(operation) => return integration(operation, output_check, host),
             Self::Vci(command) => command.run(output_check, data_root),
             Self::Graphics(Graphics::Probe { saved }) => vci::probe(&saved),
             Self::Faceplates(command) => command.run(output_check),
@@ -89,7 +98,7 @@ impl Command {
     }
 }
 
-fn run(data_root: Option<&Path>) -> Result<u8> {
+fn run(host: &Host<'_>) -> Result<u8> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if let [flag] = args.as_slice()
         && (flag == "--help" || flag == "-h" || flag == "help")
@@ -101,14 +110,10 @@ fn run(data_root: Option<&Path>) -> Result<u8> {
         usage::invalid(&args)?;
         return Ok(2);
     };
-    command.run(data_root)
+    command.run(host)
 }
 
-fn integration(
-    command: Integration,
-    output_check: Result<()>,
-    data_root: Option<&Path>,
-) -> Result<u8> {
+fn integration(command: Integration, output_check: Result<()>, host: &Host<'_>) -> Result<u8> {
     if let Err(error) = output_check {
         let report = match command {
             Integration::Bundle { options, .. } => {
@@ -132,6 +137,10 @@ fn integration(
         return Ok(1);
     }
     let message = match command {
+        #[cfg(windows)]
+        Integration::Ping | Integration::Portals | Integration::Devices { .. } => {
+            return worker::run(host.session, &command);
+        }
         Integration::Compile { allow: false, .. } => {
             "Error: compile rewrites the device's compiled output in the project folder. Pass --allow-project-changes to run it."
         }
@@ -179,7 +188,7 @@ fn integration(
             screen,
             output,
         } => {
-            let report = render::run(&project, &screen, &output, data_root);
+            let report = render::run(&project, &screen, &output, host.data_root);
             write!(std::io::stdout().lock(), "{report}{}", usage::EOL)?;
             return Ok(u8::from(report["ok"] != true));
         }
@@ -209,7 +218,12 @@ fn main() -> ExitCode {
     let data_root = Some(session.data_root.as_path());
     #[cfg(not(windows))]
     let data_root = None;
-    let code = run(data_root).unwrap_or_else(|error| {
+    let host = Host {
+        data_root,
+        #[cfg(windows)]
+        session: &session,
+    };
+    let code = run(&host).unwrap_or_else(|error| {
         let _ = writeln!(std::io::stderr().lock(), "Error: {error:#}");
         1
     });
