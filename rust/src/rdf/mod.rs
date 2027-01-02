@@ -14,7 +14,6 @@ mod plates;
 mod tests;
 
 use anyhow::{Context, Result, ensure};
-use chrono::{DateTime, NaiveDateTime};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -112,14 +111,7 @@ fn read(saved: &Path, full: bool, start: Instant) -> Result<Saved> {
             .ok()?
             .trim_start_matches('\u{feff}')
             .trim();
-        DateTime::parse_from_rfc3339(text)
-            .ok()
-            .map(|t| t.to_rfc3339())
-            .or_else(|| {
-                NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f")
-                    .ok()
-                    .map(|t| t.and_utc().to_rfc3339())
-            })
+        crate::timestamps::parse_compile_time(text)
     });
     let mut report = Probe {
         device: format!("I/{number}"),

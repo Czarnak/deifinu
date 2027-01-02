@@ -1,7 +1,6 @@
 use super::{Diagnostic, MIB, Workspace, resources::Resources};
 use crate::projection;
 use anyhow::{Context, Result, ensure};
-use chrono::Utc;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -219,7 +218,7 @@ impl Workspace {
         let manifest = json!({
             "schemaVersion": "0.5",
             "name": "Unified VCI session",
-            "createdAt": Utc::now().to_rfc3339(),
+            "createdAt": crate::timestamps::now(),
             "producer": { "name": "Deifinu", "version": env!("CARGO_PKG_VERSION") },
             "source": { "tiaVersion": "V21.1", "project":null, "hmiDevice":hmi_device, "deviceType":null },
             "languages": languages, "registry":registry.map(Registry::name),

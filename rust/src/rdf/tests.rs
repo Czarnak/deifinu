@@ -103,6 +103,48 @@ fn svg_gzip_is_bounded_and_validated_as_xml() -> Result<()> {
 }
 
 #[test]
+fn compile_timestamp_preserves_the_offset_and_fractional_precision() {
+    for (input, expected) in [
+        (
+            "2024-02-29T03:04:05.12+02:30",
+            Some("2024-02-29T03:04:05.120+02:30"),
+        ),
+        (
+            "2026-01-02 03:04:05.12345",
+            Some("2026-01-02T03:04:05.123450+00:00"),
+        ),
+        (
+            "2026-01-02T03:04:05.123456789-04:00",
+            Some("2026-01-02T03:04:05.123456789-04:00"),
+        ),
+        ("2016-12-31T23:59:60Z", Some("2016-12-31T23:59:60+00:00")),
+        (
+            "2024-01-02T03:04:05.1234567890Z",
+            Some("2024-01-02T03:04:05.123456789+00:00"),
+        ),
+        ("2026-1-2 3:04:05", Some("2026-01-02T03:04:05+00:00")),
+        ("2026-01-02  03:04:05", Some("2026-01-02T03:04:05+00:00")),
+        ("9999-12-31T23:59:59Z", Some("9999-12-31T23:59:59+00:00")),
+        (
+            "2026-01-02T03:04:05−02:30",
+            Some("2026-01-02T03:04:05-02:30"),
+        ),
+        ("2026-02-29 03:04:05", None),
+        ("2026-01-02T03:04:05", None),
+        ("2026-01-02T03:04:61Z", None),
+        ("2026-01-02T03:04:05+24:00", None),
+        ("2026-01-02", None),
+        ("2026-01-02T03:04:05Z[Europe/Paris]", None),
+    ] {
+        assert_eq!(
+            crate::timestamps::parse_compile_time(input).as_deref(),
+            expected,
+            "{input}"
+        );
+    }
+}
+
+#[test]
 fn validates_the_optional_main_catalog_against_the_saved_manifest() -> Result<()> {
     let (_dir, path) = sample()?;
     let mut main = fs::read(path.join(IDENTIFICATION))?;
@@ -130,7 +172,7 @@ fn validates_the_optional_main_catalog_against_the_saved_manifest() -> Result<()
     main.extend_from_slice(&[0; 9]);
     fs::write(path.join(MAIN), &main)?;
     fs::create_dir(path.join("config"))?;
-    fs::write(path.join(STAMP), "2026-01-02T03:04:05Z\n")?;
+    fs::write(path.join(STAMP), "\u{feff}2026-01-02T03:04:05Z\n")?;
     let stats = probe(&path)?;
     assert_eq!(
         stats.compiled_at.as_deref(),

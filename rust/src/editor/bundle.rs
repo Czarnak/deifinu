@@ -413,7 +413,7 @@ fn create_project(
     } else {
         match input {
             None => {
-                let manifest = json!({"schemaVersion":"0.2","name":name,"createdAt":chrono::Utc::now().to_rfc3339(),
+                let manifest = json!({"schemaVersion":"0.2","name":name,"createdAt":crate::timestamps::now(),
                 "source":{"tiaVersion":"V21.1","project":null,"hmiDevice":null,"deviceType":null},
                 "languages":[],"registry":null,"contents":{"screens":[],"sources":[],"faceplates":[],"scenarios":[]}});
                 fs::create_dir(&stage)?;

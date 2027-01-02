@@ -1,7 +1,7 @@
 //! Device-scoped simulation tag tables. Only leaf paths can supply simulator
 //! inputs. Structural parents are navigation groups, never write capabilities.
 use super::{Document, integer_value, portable_integer, scenario_value, starting_value};
-use chrono::{NaiveDate, NaiveTime};
+use jiff::civil::{Date, Time};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -383,13 +383,13 @@ fn calendar(s: &str, date_only: bool) -> Option<Value> {
         Regex::new(r"(?i)^(?:(?:date_and_time|datetime|dtl|dt|date|d)#)?([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[T-](([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.[0-9]{1,9})?)?(?:Z|[+-]([0-9]{2}):([0-9]{2}))?))?$").unwrap()
     });
     let c = PATTERN.captures(s)?;
-    NaiveDate::parse_from_str(&c[1], "%Y-%m-%d").ok()?;
+    c[1].parse::<Date>().ok()?;
     match (date_only, c.get(2)) {
         (true, None) => Some(json!(c[1])),
         (false, Some(time)) => {
-            let part = |i| c.get(i).map_or("0", |m| m.as_str()).parse::<u32>().ok();
-            NaiveTime::from_hms_opt(part(3)?, part(4)?, part(5)?)?;
-            NaiveTime::from_hms_opt(part(6)?, part(7)?, 0)?;
+            let part = |i| c.get(i).map_or("0", |m| m.as_str()).parse::<i8>().ok();
+            Time::new(part(3)?, part(4)?, part(5)?, 0).ok()?;
+            Time::new(part(6)?, part(7)?, 0, 0).ok()?;
             Some(json!(format!("{}T{}", &c[1], time.as_str())))
         }
         _ => None,
@@ -489,6 +489,11 @@ mod tests {
                 json!("2024-02-29T12:34:56.123456789"),
             ),
             ("DATE", "D#2000-02-29", json!("2000-02-29")),
+            (
+                "DT",
+                "2024-01-02T03:04-23:59",
+                json!("2024-01-02T03:04-23:59"),
+            ),
             ("WString[2]", "07", json!("07")),
             ("Real", "2.5e-2", json!(0.025)),
         ] {
@@ -509,6 +514,10 @@ mod tests {
             ("LTime", "LT#9223372036854775808ns"),
             ("DT", "2023-02-29T01:00"),
             ("DT", "2024-01-01T24:00"),
+            ("DT", "2024-01-01T23:59:60"),
+            ("DT", "2024-01-01T12:34:56+24:00"),
+            ("DT", "2024-01-01T12:34:56-01:60"),
+            ("DATE", "1900-02-29"),
             ("Date", "2024-01-01T00:00"),
             ("LTime", "LT#9999999999999999999999999999999d"),
             ("Byte", "BYTE#16#FG"),

@@ -7,5 +7,6 @@ pub mod hash;
 pub mod projection;
 pub mod rdf;
 pub mod registry;
+mod timestamps;
 mod values;
 pub mod vci;
