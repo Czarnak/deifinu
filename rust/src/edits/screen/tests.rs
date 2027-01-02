@@ -366,6 +366,24 @@ fn generated_handler_names_reserve_escaped_javascript_identifiers() {
 }
 
 #[test]
+fn pasting_validates_the_clipboard_item_names_before_copying() {
+    let paste = |name: &str| {
+        let source = SOURCE.replace("Center:", &format!("{name}:"));
+        json!([{
+            "op":"pasteItems", "layer":"Layer_0",
+            "clipboard":{"screen":"Pump", "source":source,
+                "items":[{"layer":"Layer_0","item":"Button"}]}
+        }])
+    };
+    blocked(json!({}), paste("false"), "invalid_item");
+    blocked(json!({}), paste("123"), "invalid_item");
+    for key in ["'false'", "\"123\"", "123abc"] {
+        let result = success(json!({}), paste(key));
+        assert_eq!(items(&result)["Button_Copy"]["ObjectType"], "HmiButton");
+    }
+}
+
+#[test]
 fn pasting_an_older_font_library_preserves_its_metadata() {
     let source = SOURCE.replace(
         "Width: 30",

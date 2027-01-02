@@ -38,6 +38,27 @@ pub fn refresh_bounds(screen: &mut Value) {
 /// Project an already parsed document into a ScreenView. The caller resolves
 /// faceplate containers against the registry selected for the session.
 pub fn project(path: &str, document: &Value) -> Result<Value> {
+    project_screen(path, document, Purpose::Bundle)
+}
+
+/// Geometry for the editor's workspace intake plan, before any moves.
+pub fn project_for_editor(path: &str, document: &Value) -> Result<Value> {
+    project_screen(path, document, Purpose::Intake)
+}
+
+/// Check the known minimum extent of incomplete items. Never publish this view.
+pub fn project_for_validation(path: &str, document: &Value) -> Result<Value> {
+    project_screen(path, document, Purpose::Validation)
+}
+
+#[derive(PartialEq)]
+enum Purpose {
+    Bundle,
+    Intake,
+    Validation,
+}
+
+fn project_screen(path: &str, document: &Value, purpose: Purpose) -> Result<Value> {
     let (name, data) = document["Screens"]
         .as_object()
         .filter(|screens| screens.len() == 1)
@@ -45,7 +66,14 @@ pub fn project(path: &str, document: &Value) -> Result<Value> {
         .filter(|(name, data)| !name.is_empty() && data.is_object())
         .ok_or_else(|| anyhow!("Expected one named screen in {path}."))?;
 
-    let mut view = Projection::default();
+    let mut view = Projection {
+        editor: (purpose != Purpose::Bundle).then(|| geometry::Frame {
+            width: number(data, "Width").unwrap_or(0.0),
+            height: number(data, "Height").unwrap_or(0.0),
+            checking: purpose == Purpose::Validation,
+        }),
+        ..Projection::default()
+    };
     let root = view.node(name, data, "screen", true, Transform::IDENTITY);
     let width = view.dimension(data, "Width", view.right);
     let height = view.dimension(data, "Height", view.bottom);
@@ -59,6 +87,7 @@ pub fn project(path: &str, document: &Value) -> Result<Value> {
 
 #[derive(Default)]
 struct Projection<'a> {
+    editor: Option<geometry::Frame>,
     unknown: HashSet<&'a str>,
     next_id: u32,
     diagnostics: Vec<String>,
@@ -100,8 +129,8 @@ impl<'a> Projection<'a> {
                 .is_some_and(|s| s.eq_ignore_ascii_case("false"));
         let mut geometry = None;
         if matches!(kind, "group" | "item") {
-            let (placed, shape) = transform.place(data, object_type);
-            geometry = shape.and_then(|shape| shape.on_screen(placed));
+            let (placed, projected) = transform.project_item(data, object_type, self.editor);
+            geometry = projected;
             if !dedicated(object_type) && self.unknown.insert(object_type) {
                 self.diagnostics.push(format!(
                     "Object type {object_type} has no dedicated wireframe. Available bounds are used."

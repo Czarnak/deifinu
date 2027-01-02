@@ -55,7 +55,7 @@ pub(super) fn bounds(item: &Value) -> Option<(f64, f64, f64, f64)> {
 
 const CENTER_FIELDS: [&str; 5] = ["CenterX", "CenterY", "Radius", "RadiusX", "RadiusY"];
 
-pub(super) fn is_geometry(name: &str) -> bool {
+pub(crate) fn is_geometry(name: &str) -> bool {
     matches!(
         name,
         "Top" | "Left" | "Width" | "Height" | "X1" | "X2" | "Y1" | "Y2"
@@ -66,7 +66,7 @@ fn circle(kind: &str) -> bool {
     matches!(kind, "HmiCircle" | "HmiCircularArc" | "HmiCircleSegment")
 }
 
-fn centered(item: &Value) -> bool {
+pub(crate) fn centered(item: &Value) -> bool {
     let kind = text(&item["ObjectType"]);
     match kind {
         "HmiCircle" | "HmiEllipse" => CENTER_FIELDS.iter().any(|k| item.get(k).is_some()),

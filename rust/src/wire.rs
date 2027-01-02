@@ -4,7 +4,31 @@ use serde::Serialize;
 use serde_json::ser::{CharEscape, CompactFormatter, Formatter};
 use std::io::{self, Write};
 
-struct Desktop;
+enum Desktop {
+    Web,
+    Protocol,
+}
+
+impl Desktop {
+    fn escape(&self, c: char) -> bool {
+        match self {
+            Self::Web => {
+                !(' '..='~').contains(&c) || matches!(c, '&' | '\'' | '+' | '<' | '>' | '\x60')
+            }
+            // ProtocolJson uses UnsafeRelaxedJsonEscaping for project
+            // projections. It still escapes surrogate pairs, separators,
+            // controls, private use and unassigned code points.
+            Self::Protocol if c.is_ascii() => c.is_ascii_control(),
+            Self::Protocol => {
+                static BLOCKED: std::sync::LazyLock<regex::Regex> =
+                    std::sync::LazyLock::new(|| {
+                        regex::Regex::new(r"[\p{Cc}\p{Co}\p{Cn}\p{Z}]").unwrap()
+                    });
+                c.len_utf16() == 2 || BLOCKED.is_match(c.encode_utf8(&mut [0; 4]))
+            }
+        }
+    }
+}
 
 impl Formatter for Desktop {
     fn write_string_fragment<W: Write + ?Sized>(
@@ -16,7 +40,7 @@ impl Formatter for Desktop {
         // Copy runs of ordinary ASCII together, including on size-limited writers.
         let mut start = 0;
         for (index, c) in text.char_indices() {
-            if (' '..='~').contains(&c) && !matches!(c, '&' | '\'' | '+' | '<' | '>' | '\x60') {
+            if !self.escape(c) {
                 continue;
             }
             out.write_all(&text.as_bytes()[start..index])?;
@@ -34,7 +58,7 @@ impl Formatter for Desktop {
         escape: CharEscape,
     ) -> io::Result<()> {
         match escape {
-            CharEscape::Quote => out.write_all(br"\u0022"),
+            CharEscape::Quote if matches!(self, Self::Web) => out.write_all(br"\u0022"),
             CharEscape::AsciiControl(byte) => write!(out, "\\u{byte:04X}"),
             _ => CompactFormatter.write_char_escape(out, escape),
         }
@@ -52,7 +76,19 @@ impl Formatter for Desktop {
 }
 
 pub(crate) fn write(writer: impl Write, value: &impl Serialize) -> serde_json::Result<()> {
-    value.serialize(&mut serde_json::Serializer::with_formatter(writer, Desktop))
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        writer,
+        Desktop::Web,
+    ))
+}
+
+pub(crate) fn protocol_bytes(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
+    let mut buffer = Vec::new();
+    value.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut buffer,
+        Desktop::Protocol,
+    ))?;
+    Ok(buffer)
 }
 
 pub(crate) fn bytes(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
@@ -65,6 +101,15 @@ pub(crate) fn bytes(value: &impl Serialize) -> serde_json::Result<Vec<u8>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn protocol_preserves_readable_bmp_text_and_escapes_special_code_points() {
+        let data = json!({"ζ":"Ā🚀\"&+\\\u{a0}\u{7f}\u{2028}\u{e000}\u{3000}", "x":100.0});
+        assert_eq!(
+            String::from_utf8(protocol_bytes(&data).unwrap()).unwrap(),
+            r#"{"ζ":"Ā\uD83D\uDE80\"&+\\\u00A0\u007F\u2028\uE000\u3000","x":100}"#
+        );
+    }
 
     #[test]
     fn desktop_escapes_special_ascii_and_utf16_without_sorting() {

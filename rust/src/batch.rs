@@ -3,7 +3,7 @@
 use crate::{
     bundle::{Files, array},
     editor::{Changes, Problem, Project, Screen, move_new},
-    edits, projection,
+    edits, ordinal_path_key, projection,
     values::text,
 };
 use anyhow::{Context, Result, ensure};
@@ -93,17 +93,24 @@ impl Plan {
     }
 }
 
+fn same_path(left: &str, right: &str) -> bool {
+    left.eq_ignore_ascii_case(right)
+        || (!left.is_ascii()
+            && !right.is_ascii()
+            && ordinal_path_key(left) == ordinal_path_key(right))
+}
+
 fn fingerprint(files: &Files, stem: &str) -> Result<String> {
     let mut hash = Sha256::new();
     for (_, suffix) in PACKAGE {
         let path = format!("{stem}{suffix}");
         let bytes = files
             .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(&path))
+            .find(|(name, _)| same_path(name, &path))
             .map(|(_, data)| data);
         ensure!(
             suffix != SUFFIX || bytes.is_some(),
-            "Missing retained screen source."
+            "The screen package has no primary source."
         );
         hash.update([u8::from(bytes.is_some())]);
         if let Some(data) = bytes {
@@ -120,16 +127,23 @@ fn member_names<'a>(
     paths: impl IntoIterator<Item = &'a str>,
     declared: Option<&BTreeSet<String>>,
 ) -> Result<BTreeMap<String, String>> {
-    let prefix = format!("{stem}.screen.");
+    let prefix = ordinal_path_key(&format!("{stem}.screen."));
     let mut names = BTreeMap::new();
     for path in paths {
-        if !path
-            .get(..prefix.len())
-            .is_some_and(|p| p.eq_ignore_ascii_case(&prefix))
-            || path[prefix.len()..].contains('/')
-        {
+        // Case conversion can change the UTF-8 byte length of a stem.
+        // Split the suffix from the same representation used for matching.
+        let folded;
+        let tail = if prefix.is_ascii() {
+            path.get(..prefix.len())
+                .filter(|p| p.eq_ignore_ascii_case(&prefix))
+                .map(|_| &path[prefix.len()..])
+        } else {
+            folded = ordinal_path_key(path);
+            folded.strip_prefix(&prefix)
+        };
+        let Some(tail) = tail.filter(|tail| !tail.contains('/')) else {
             continue;
-        }
+        };
         if declared.is_some_and(|sources| !sources.contains(path)) {
             return Err(Problem(
                 "untracked_screen_companion",
@@ -140,13 +154,14 @@ fn member_names<'a>(
         let invalid = || {
             Problem(
                 "unsupported_screen_companion",
-                format!("Unsupported or ambiguous screen companion '{path}'."),
+                format!(
+                    "The screen package contains an ambiguous, unsupported or shared file '{path}'."
+                ),
             )
         };
-        let suffix = &path[stem.len()..];
         let (_, role) = PACKAGE
             .iter()
-            .find(|(_, s)| s.eq_ignore_ascii_case(suffix))
+            .find(|(_, s)| s[".screen.".len()..].eq_ignore_ascii_case(tail))
             .ok_or_else(invalid)?;
         if names
             .insert(format!("{stem}{role}"), path.to_owned())
@@ -169,10 +184,10 @@ impl Project {
         )?;
         let resources = array(&self.manifest()["contents"]["resources"]);
         for name in names.values() {
-            if resources.iter().any(|r| text(r).eq_ignore_ascii_case(name)) {
+            if resources.iter().any(|r| same_path(text(r), name)) {
                 return Err(Problem(
                     "unsupported_screen_companion",
-                    format!("A screen companion cannot also be a shared resource: '{name}'."),
+                    format!("The screen package contains an ambiguous, unsupported or shared file '{name}'."),
                 )
                 .into());
             }
@@ -184,10 +199,12 @@ impl Project {
             let path = existing.unwrap_or(&key);
             match changes.get(path) {
                 Some(Some(data)) => {
+                    decode(data)?;
                     files.insert(key, data.clone());
                 }
                 None if existing.is_some() => {
                     let bytes = self.read(path)?;
+                    decode(&bytes)?;
                     files.insert(key, bytes);
                 }
                 _ => (),
@@ -363,7 +380,7 @@ pub fn screen_file(path: &Path, batch: &Value, output: Option<&Path>) -> Result<
     Ok(plan)
 }
 
-fn project_view(
+pub(crate) fn project_view(
     project: &Project,
     previous_path: Option<&str>,
     source: &str,
@@ -421,7 +438,7 @@ fn project_view(
         .filter(|s| seen.insert(*s))
         .map(Value::from)
         .collect();
-    let result = serde_json::to_vec_pretty(&view)?;
+    let result = crate::wire::protocol_bytes(&view)?;
     ensure!(
         result.len() <= 16 * 1024 * 1024,
         "Edited screen projection exceeds 16 MiB."
@@ -624,13 +641,14 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
             let path = project
                 .sources()
                 .iter()
-                .find(|p| p.eq_ignore_ascii_case(name))
+                .find(|p| same_path(p, name))
                 .unwrap_or(name);
             if !project.sources().contains(path) {
                 ensure!(
-                    !project.files().keys().any(|p| p
-                        .trim_start_matches(".editor/baseline/")
-                        .eq_ignore_ascii_case(path)),
+                    !project
+                        .files()
+                        .keys()
+                        .any(|p| same_path(p.trim_start_matches(".editor/baseline/"), path)),
                     "A companion named '{path}' already exists."
                 );
                 manifest["contents"]["sources"]
@@ -665,7 +683,7 @@ pub fn apply(project: &Project, batch: &Value) -> Result<Plan> {
                 Ok(project
                     .sources()
                     .iter()
-                    .find(|p| p.eq_ignore_ascii_case(&path))
+                    .find(|p| same_path(p, &path))
                     .cloned()
                     .unwrap_or(path))
             })

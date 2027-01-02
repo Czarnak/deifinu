@@ -1,5 +1,8 @@
 use super::*;
 mod archive;
+mod guard;
+mod intake;
+mod view;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::Write;
@@ -101,7 +104,7 @@ pub(super) fn list<'a>(node: &'a Value, key: &str) -> Result<Vec<&'a str>> {
         .map(|value| {
             let path = reference(value)?;
             ensure!(
-                keys.insert(path.to_lowercase()),
+                keys.insert(crate::ordinal_path_key(path)),
                 "Duplicate path in '{key}'."
             );
             Ok(path)
@@ -137,6 +140,7 @@ impl Bundle {
         let mut seen = BTreeSet::new();
         for path in list(contents, "screens")? {
             let view = read(path)?;
+            view::validate(&view, path)?;
             let source = view["sourcePath"]
                 .as_str()
                 .context("Missing screen source path.")?;
@@ -147,7 +151,7 @@ impl Bundle {
                     && view["diagnostics"].is_array()
                     && source.to_ascii_lowercase().ends_with(SCREEN_SUFFIX)
                     && sources.contains(&format!("source/{source}"))
-                    && seen.insert(source.to_lowercase()),
+                    && seen.insert(crate::ordinal_path_key(source)),
                 "A screen must identify a distinct retained source."
             );
             screens.push(Screen {
@@ -236,7 +240,9 @@ impl Bundle {
         }
         let mut seen = BTreeSet::new();
         ensure!(
-            files.iter().all(|p| seen.insert(p.to_lowercase())),
+            files
+                .iter()
+                .all(|p| seen.insert(crate::ordinal_path_key(p))),
             "Project file paths differ only in case."
         );
         Ok(files)
@@ -266,10 +272,12 @@ fn read_with(read: impl Fn(&str) -> Result<Value>) -> Result<(Bundle, State)> {
     for original in &state.baseline {
         paths::validate(&original.path)?;
         ensure!(
-            original.path.starts_with("source/")
-                && paths::is_hash(&original.hash)
-                && originals.insert(original.path.to_lowercase()),
+            original.path.starts_with("source/") && paths::is_hash(&original.hash),
             "Invalid baseline metadata."
+        );
+        ensure!(
+            originals.insert(crate::ordinal_path_key(&original.path)),
+            "The editable project lists a baseline path more than once."
         );
     }
     let mut bundle = Bundle::load_with(read)?;
@@ -281,7 +289,10 @@ fn read_with(read: impl Fn(&str) -> Result<Value>) -> Result<(Bundle, State)> {
             .context("Draft metadata does not match the retained screens.")?;
         ensure!(
             !screen.draft
-                && !originals.contains(&format!("source/{}", draft.source_path.to_lowercase())),
+                && !originals.contains(&crate::ordinal_path_key(&format!(
+                    "source/{}",
+                    draft.source_path
+                ))),
             "Invalid or duplicate draft screen."
         );
         screen.draft = true;
@@ -298,7 +309,13 @@ fn copy(from: &Path, to: &Path) -> Result<()> {
 
 /// Publish only after every reference, baseline and source can be read.
 pub fn create(path: &Path, from: Option<&Path>) -> Result<()> {
-    create_project(path, from, None)
+    create_project(path, from, None, false).map(drop)
+}
+
+/// CLI creation plans workspace corrections while the original baseline is
+/// still private. The result is built before publishing the directory.
+pub fn create_report(path: &Path, from: Option<&Path>) -> Result<Value> {
+    create_project(path, from, None, from.is_some())
 }
 
 /// Copy the bytes the user inspected. Do not reopen an archive or enumerate
@@ -308,7 +325,7 @@ pub fn create_from_document(
     doc: &crate::bundle::Document,
     source_root: Option<&Path>,
 ) -> Result<()> {
-    create_project(path, source_root, Some(doc))
+    create_project(path, source_root, Some(doc), false).map(drop)
 }
 
 fn stage_snapshot(stage: &Path, doc: &crate::bundle::Document) -> Result<()> {
@@ -316,7 +333,7 @@ fn stage_snapshot(stage: &Path, doc: &crate::bundle::Document) -> Result<()> {
     for name in doc.files.keys() {
         paths::validate(name)?;
         ensure!(
-            names.insert(name.to_lowercase()),
+            names.insert(crate::ordinal_path_key(name)),
             "Duplicate bundle entry '{name}'."
         );
         ensure!(
@@ -373,7 +390,8 @@ fn create_project(
     path: &Path,
     from: Option<&Path>,
     snapshot: Option<&crate::bundle::Document>,
-) -> Result<()> {
+    adjust_workspace: bool,
+) -> Result<Value> {
     let destination = destination(path)?;
     let name = destination
         .file_stem()
@@ -392,22 +410,29 @@ fn create_project(
             .canonicalize()?;
         ensure!(
             source.is_dir() && !ancestor.starts_with(source.canonicalize()?),
-            "Choose a folder outside the input directory."
+            "Choose an existing export folder and a destination outside it."
         );
-        ensure!(
-            !resolve(source, ".editor")?.try_exists()?,
-            "Open the existing editable project directly."
-        );
+        if snapshot.is_some() {
+            ensure!(
+                !resolve(source, ".editor")?.try_exists()?,
+                "Open the existing editable project directly."
+            );
+        }
     }
     let parent = destination
         .parent()
-        .context("Choose a project below the drive root.")?;
+        .context("Choose a project directory below the drive root.")?;
     fs::create_dir_all(parent)?;
     let workspace = tempfile::Builder::new()
         .prefix(".deifinu-project-")
         .tempdir_in(parent)?;
     let stage = workspace.path().join("project.deifinu");
     let empty = Changes::new();
+    let input_guard = input
+        .as_deref()
+        .filter(|_| snapshot.is_none())
+        .map(guard::Input::capture)
+        .transpose()?;
     if let Some(doc) = snapshot {
         stage_snapshot(&stage, doc)?;
     } else {
@@ -417,7 +442,10 @@ fn create_project(
                 "source":{"tiaVersion":"V21.1","project":null,"hmiDevice":null,"deviceType":null},
                 "languages":[],"registry":null,"contents":{"screens":[],"sources":[],"faceplates":[],"scenarios":[]}});
                 fs::create_dir(&stage)?;
-                fs::write(stage.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+                fs::write(
+                    stage.join(MANIFEST),
+                    crate::wire::protocol_bytes(&manifest)?,
+                )?;
             }
             Some(source) if resolve(&source, MANIFEST)?.is_file() => {
                 for entry in Bundle::load(&source, &empty)?.entries(&source)? {
@@ -431,10 +459,44 @@ fn create_project(
             }
         }
     }
+    write_baseline(&stage, Bundle::load(&stage, &empty)?)?;
+    let project = Project::capture(&stage)?;
+    let guard = guard::Guard::capture(&project, input_guard)?;
+    if snapshot.is_some() {
+        crate::bundle::Document::from_project(&project)?;
+    }
+    let mut report = json!({
+        "path":destination.to_str().context("Non-Unicode project path.")?,
+        "name":project.name(),
+        "screens":project.screens().len()
+    });
+    let changes = if adjust_workspace {
+        let (changes, adjustments) = intake::apply(&project)?;
+        if !adjustments.is_empty() {
+            report["workspaceAdjustments"] = Value::Array(adjustments);
+        }
+        changes
+    } else {
+        empty
+    };
+    crate::vci::move_directory_checked(&stage, &destination, || guard.verify(&changes))?;
+    Ok(report)
+}
+
+fn write_baseline(stage: &Path, mut bundle: Bundle) -> Result<()> {
+    // The managed metadata stores retained sources in manifest order, then
+    // any additional retained resources. Shared references occur only once.
     let mut baseline = Vec::new();
-    for path in Bundle::load(&stage, &empty)?.sources {
-        let target = resolve(&stage, &format!("{BASELINE}{path}"))?;
-        copy(&resolve(&stage, &path)?, &target)?;
+    let contents = &bundle.manifest["contents"];
+    let ordered = ["sources", "resources"]
+        .into_iter()
+        .filter_map(|key| contents[key].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|path| bundle.sources.take(path));
+    for path in ordered {
+        let target = resolve(stage, &format!("{BASELINE}{path}"))?;
+        copy(&resolve(stage, &path)?, &target)?;
         let hash = paths::version(&target)?
             .context("Missing baseline file.")?
             .version
@@ -444,11 +506,7 @@ fn create_project(
     fs::create_dir_all(stage.join(".editor"))?;
     fs::write(
         stage.join(METADATA),
-        serde_json::to_vec(&json!({"version":1,"baseline":baseline}))?,
+        crate::wire::bytes(&json!({"version":1,"baseline":baseline}))?,
     )?;
-    let project = Project::capture(&stage)?;
-    if snapshot.is_some() {
-        crate::bundle::Document::from_project(&project)?;
-    }
-    crate::vci::move_directory(&stage, &destination)
+    Ok(())
 }

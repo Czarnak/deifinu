@@ -34,6 +34,103 @@ fn save_is_versioned_and_atomic_and_undo_survives_reopen() {
 }
 
 #[test]
+fn case_equivalent_baseline_entries_cannot_hide_a_changed_source() -> Result<()> {
+    let (_dir, root) = new_project();
+    let hash = "0".repeat(64);
+    fs::write(
+        root.join(METADATA),
+        serde_json::to_vec(&json!({
+            "version":1,"baseline":[
+                {"path":"source/Σ.hmi.yml","hash":hash},
+                {"path":"source/ς.hmi.yml","hash":hash}
+            ]
+        }))?,
+    )?;
+    assert_eq!(
+        Project::diff_at(&root, None).unwrap_err().to_string(),
+        "The editable project lists a baseline path more than once."
+    );
+    Ok(())
+}
+
+#[test]
+fn inspection_pins_case_variant_companions_and_checks_their_encoding() -> Result<()> {
+    let (_dir, root) = new_project();
+    let mut manifest = Project::open(&root)?.manifest().clone();
+    let primary = "source/Écran.screen.hmi.yml";
+    let companion = "source/écran.screen.VirtualEventModule.hmi.js";
+    manifest["contents"]["sources"] = json!([primary, companion]);
+    manifest["contents"]["screens"] = json!(["screens/1.json"]);
+    fs::create_dir(root.join("screens"))?;
+    fs::create_dir(root.join("source"))?;
+    fs::write(root.join(MANIFEST), serde_json::to_vec(&manifest)?)?;
+    fs::write(
+        root.join("screens/1.json"),
+        serde_json::to_vec(&json!({
+            "name":"Écran", "sourcePath":"Écran.screen.hmi.yml", "root":{"children":[]}, "diagnostics":[]
+        }))?,
+    )?;
+    fs::write(root.join(primary), "#Version: 2.0\nScreens:\n  Écran: {}\n")?;
+    let inspect = || Project::inspect_at(&root, None, Some("screens"));
+    fs::write(root.join(companion), "// original")?;
+    let first = inspect()?;
+    fs::write(root.join(companion), "// new")?;
+    assert_ne!(
+        first["screens"][0]["hash"],
+        inspect()?["screens"][0]["hash"]
+    );
+    fs::write(root.join(companion), [0xff])?;
+    assert_eq!(error_code(&inspect().unwrap_err()), "invalid_encoding");
+    Project::inspect_at(&root, None, Some("objects"))?;
+    Ok(())
+}
+
+#[test]
+fn inspecting_an_uninitialized_folder_leaves_it_untouched() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    fs::create_dir(root.join(".editor"))?;
+    for error in [
+        Project::inspect_at(root, None, None).unwrap_err(),
+        Project::diff_at(root, None).unwrap_err(),
+    ] {
+        assert_eq!(
+            error.to_string(),
+            "This folder is not an editable project. Create one with project create."
+        );
+    }
+    assert!(!root.join(".editor/write.lock").exists());
+    Ok(())
+}
+
+#[test]
+fn diff_recognizes_a_removed_source_without_allowing_partial_editing() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("Copy.deifinu");
+    let input = Path::new(env!("CARGO_MANIFEST_DIR")).join("../examples/render-demo.deifinu");
+    create(&path, Some(&input))?;
+    let source = "source/DemoStation/DemoPanel/Screens/Overview.screen.hmi.yml";
+    let original = fs::read(path.join(source))?;
+    fs::remove_file(path.join(source))?;
+    let files = Project::diff_at(&path, Some(&source.to_uppercase().replace('/', "\\")))?;
+    assert_eq!(
+        files,
+        [
+            json!({"path":source, "status":"removed", "beforeHash":hash(&original).to_lowercase(), "afterHash":null, "lines":null})
+        ]
+    );
+    assert!(Project::open(&path).is_err());
+    assert!(!path.join(source).exists());
+    let error = Project::diff_at(&path, Some("NotHere")).unwrap_err();
+    assert_eq!(error_code(&error), "screen_not_found");
+    assert_eq!(
+        error.to_string(),
+        "The project has no screen named 'NotHere'."
+    );
+    Ok(())
+}
+
+#[test]
 fn bundle_copy_retains_sources_and_rejects_baseline_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().canonicalize().unwrap().join("Copy.deifinu");

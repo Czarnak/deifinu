@@ -250,20 +250,36 @@ fn same_path(left: &Path, right: &Path) -> bool {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 pub(crate) fn move_directory(stage: &Path, output: &Path) -> Result<()> {
+    move_directory_checked(stage, output, || Ok(()))
+}
+
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+pub(crate) fn move_directory_checked(
+    stage: &Path,
+    output: &Path,
+    mut verify: impl FnMut() -> Result<()>,
+) -> Result<()> {
     use rustix::fs::{CWD, RenameFlags, renameat_with};
+    verify()?;
     renameat_with(CWD, stage, CWD, output, RenameFlags::NOREPLACE)?;
     Ok(())
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
-pub(crate) fn move_directory(stage: &Path, output: &Path) -> Result<()> {
+pub(crate) fn move_directory_checked(
+    stage: &Path,
+    output: &Path,
+    mut verify: impl FnMut() -> Result<()>,
+) -> Result<()> {
     // Windows refuses replacement of an existing directory. An open child
     // (e.g. antivirus scanning a staged source) can briefly prevent a move.
     let mut delay = 25;
     loop {
         ensure!(!present(output)?, "The bundle destination already exists.");
+        // A retry can follow a change to the input or the staging directory.
+        // Check the same snapshot immediately before every publication attempt.
+        verify()?;
         match fs::rename(stage, output) {
             Err(error)
                 if cfg!(windows)

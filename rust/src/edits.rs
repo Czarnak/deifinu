@@ -9,7 +9,9 @@ mod screen;
 mod verify;
 mod yaml;
 pub use check::{file_stem, read as read_source, tia_name};
+pub(crate) use geometry::{centered, is_geometry};
 pub use screen::scripts::interface_parameters;
+pub(crate) use yaml::{children as yaml_children, inner as yaml_inner};
 
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -76,7 +78,7 @@ fn diagnostic(error: &anyhow::Error) -> Value {
     }
 }
 
-fn syntax(source: &str, language: tree_sitter::Language) -> Result<tree_sitter::Tree> {
+pub(crate) fn syntax(source: &str, language: tree_sitter::Language) -> Result<tree_sitter::Tree> {
     use std::{
         ops::ControlFlow,
         time::{Duration, Instant},

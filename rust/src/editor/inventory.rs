@@ -1,9 +1,14 @@
 use super::*;
 use crate::bundle::array;
+mod diff;
+mod resources;
+#[cfg(test)]
+mod tests;
 
 pub(super) fn device<'a>(path: &'a str, section: &str) -> Option<&'a str> {
+    let (directory, _) = path.rsplit_once('/')?;
     let mut offset = 0;
-    for part in path.split('/') {
+    for part in directory.split('/') {
         if part.eq_ignore_ascii_case(section) {
             return Some(if offset == 0 {
                 "."
@@ -46,44 +51,11 @@ fn objects(screen: &Screen, node: &Value, layer: &Value, parent: &Value, result:
     }
 }
 
-fn tags(name: &str, export_name: &str, data: &Value, result: &mut Vec<Value>) {
-    let scalar = |key: &str| match &data[key] {
-        Value::String(s) => Some(s.clone()),
-        v @ (Value::Number(_) | Value::Bool(_)) => Some(v.to_string()),
-        _ => None,
-    };
-    result.push(json!({"name":name,"exportName":export_name,
-        "objectType":scalar("ObjectType"),"dataType":scalar("DataType").or_else(||scalar("StructureType")),
-        "startValue":scalar("InitialValue").or_else(||scalar("StartValue")),
-        "address":scalar("Address"),"symbolicAddress":scalar("SymbolicAddress"),
-        "plcTag":scalar("PlcTag"),"connection":scalar("Connection")}));
-    let mut members: BTreeMap<&str, _> = entries(&data["Members"])
-        .map(|(name, item)| (name.as_str(), item))
-        .collect();
-    for (member, item) in entries(data) {
-        if let Some(key) = member.strip_prefix('.').filter(|s| !s.is_empty()) {
-            members.insert(key, item);
-        }
-    }
-    for (member, item) in members {
-        let index = data["ObjectType"]
-            .as_str()
-            .is_some_and(|s| s.contains("Array"))
-            && member.bytes().all(|b| b.is_ascii_digit());
-        let child = if index {
-            format!("{name}[{member}]")
-        } else {
-            format!("{name}.{member}")
-        };
-        tags(&child, &format!("{export_name}.{member}"), item, result);
-    }
-}
-
 impl Screen {
     fn contains(&self, path: &str) -> bool {
         let stem = &self.source_path[..self.source_path.len() - SCREEN_SUFFIX.len()];
-        path.to_lowercase()
-            .starts_with(&format!("source/{stem}.screen.").to_lowercase())
+        crate::ordinal_path_key(path)
+            .starts_with(&crate::ordinal_path_key(&format!("source/{stem}.screen.")))
     }
 }
 
@@ -94,8 +66,25 @@ impl Project {
         Ok(serde_json::from_str(text(&bytes)?)?)
     }
 
-    fn resource_path(&self, key: &str) -> Option<&str> {
-        self.manifest()["contents"][key].as_str()
+    fn resource_index(&self, key: &str) -> Result<Value> {
+        let value = &self.manifest()["contents"][key];
+        if value.is_null() {
+            return Ok(Value::Null);
+        }
+        let path = value
+            .as_str()
+            .with_context(|| format!("The project manifest has an invalid {key} index path."))?;
+        let bytes = self.read(path)?;
+        ensure!(
+            bytes.len() <= MAX_JSON,
+            "The project {key} index exceeds the 16 MiB file limit."
+        );
+        let index: Value = serde_json::from_str(text(&bytes)?)?;
+        ensure!(
+            index.is_object(),
+            "Expected an object in the project {key} index."
+        );
+        Ok(index)
     }
 
     fn resources(&self) -> impl Iterator<Item = &str> {
@@ -104,88 +93,11 @@ impl Project {
             .filter_map(Value::as_str)
     }
 
-    pub(super) fn resource_inventory(
-        &self,
-        screen: Option<&Screen>,
-        pending: &Changes,
-        mut structures: Option<&mut BTreeMap<String, Value>>,
-    ) -> Result<(Vec<Value>, Vec<Value>)> {
-        let selected = screen.and_then(|s| device(&s.source_path, "Screens"));
-        let include = |path: Option<&str>| {
-            screen.is_none()
-                || selected
-                    .zip(path)
-                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-        };
-        let mut tables = Vec::new();
-        let mut scripts = Vec::new();
-        let mut remaining = 2_000_000;
-        let manifest;
-        let contents = if let Some(Some(bytes)) = pending.get(MANIFEST) {
-            manifest = serde_json::from_slice::<Value>(bytes)?;
-            &manifest["contents"]
-        } else {
-            &self.manifest()["contents"]
-        };
-        let resources = || {
-            array(&contents["resources"])
-                .iter()
-                .filter_map(Value::as_str)
-        };
-        for path in resources()
-            .filter(|p| p.starts_with("source/") && p.to_ascii_lowercase().ends_with(".hmi.yml"))
-        {
-            let source = &path["source/".len()..];
-            let original;
-            let bytes = match pending.get(path) {
-                Some(Some(bytes)) => bytes,
-                Some(None) => bail!("Resource '{path}' is marked for removal."),
-                None => {
-                    original = self.read(path)?;
-                    &original
-                }
-            };
-            let doc = crate::projection::parse(text(bytes)?, &mut remaining)?;
-            let scope = device(source, "HMI tags");
-            if include(scope) {
-                for (name, table) in entries(&doc["TagTables"]) {
-                    let mut children = Vec::new();
-                    for group in ["SimpleTags", "StructureTags", "ArrayTags"] {
-                        for (tag, record) in entries(&table[group]) {
-                            tags(tag, tag, record, &mut children);
-                        }
-                    }
-                    tables.push(
-                        json!({"name":name,"sourcePath":source,"devicePath":scope,"tags":children}),
-                    );
-                }
-            }
-            let scope = device(source, "Scripts");
-            if include(scope) {
-                for (name, item) in entries(&doc["ScriptModules"]) {
-                    let pair = format!("{}js", &path[..path.len() - 3]);
-                    let module = resources()
-                        .find(|p| p.eq_ignore_ascii_case(&pair))
-                        .and_then(|p| p.strip_prefix("source/"));
-                    scripts.push(json!({"name":name,"sourcePath":source,"devicePath":scope,"modulePath":module,"scriptFile":item["ScriptFile"]}));
-                }
-            }
-            if let Some(resources) = structures.as_deref_mut() {
-                ensure!(
-                    resources.insert(path.to_owned(), doc).is_none(),
-                    "Duplicate resource path."
-                );
-            }
-        }
-        Ok((tables, scripts))
-    }
-
     pub fn inspect(&self, selector: Option<&str>, kind: Option<&str>) -> Result<Value> {
         let selected = selector.map(|s| self.screen(s)).transpose()?;
+        let name = self.name();
         let mut screens = Vec::new();
         let mut items = Vec::new();
-        let mut report = json!({"name":self.name()});
-        let mut summary = json!({});
         if matches!(kind, None | Some("objects" | "screens")) {
             for screen in self
                 .screens()
@@ -208,129 +120,44 @@ impl Project {
                     );
                 }
             }
-            if kind == Some("objects") {
-                report["objects"] = json!(items);
-                return Ok(report);
-            }
-            summary["screens"] = json!(screens.len());
-            report["screens"] = json!(screens);
-            if kind == Some("screens") {
-                return Ok(report);
-            }
-            report["objects"] = if selected.is_some() {
-                json!(items)
-            } else {
-                Value::Null
-            };
         }
-        let mut collect = |name: &str, data: &[Value]| {
-            if kind.is_some() {
-                report[name] = json!(data);
-            } else {
-                summary[name] = json!(data.len());
-            }
+        let (tables, scripts) = if matches!(kind, None | Some("tags" | "scripts")) {
+            self.resource_inventory(selected, &Changes::new(), None)?
+        } else {
+            (vec![], vec![])
         };
-        if matches!(kind, None | Some("tags" | "scripts")) {
-            let (tables, scripts) = self.resource_inventory(selected, &Changes::new(), None)?;
-            if kind != Some("scripts") {
-                collect("tagTables", &tables);
-            }
-            if kind != Some("tags") {
-                collect("scripts", &scripts);
-            }
-        }
-        if matches!(kind, None | Some("faceplates")) {
-            collect(
-                "faceplates",
-                array(&self.manifest()["contents"]["faceplates"]),
-            );
-        }
+        let faceplates = array(&self.manifest()["contents"]["faceplates"]);
+        let mut lists = Vec::new();
         if matches!(kind, None | Some("lists")) {
-            let index = self
-                .resource_path("lists")
-                .map(|path| self.json(path))
-                .transpose()?
-                .unwrap_or_default();
-            let mut lists = Vec::new();
+            let index = self.resource_index("lists")?;
             for (field, category) in [("textLists", "text"), ("graphicLists", "graphic")] {
-                for (name, item) in entries(&index[field]) {
-                    lists.push(
-                        json!({"name":name,"kind":category,"id":item["id"],"mode":item["mode"]}),
-                    );
+                for (name, item) in index[field].as_object().into_iter().flatten() {
+                    if item.is_object() {
+                        lists.push(json!({"name":name,"kind":category,"id":item["id"],"mode":item["mode"]}));
+                    }
                 }
             }
-            collect("lists", &lists);
         }
-        if matches!(kind, None | Some("graphics")) {
-            let index = self
-                .resource_path("graphics")
-                .map(|path| self.json(path))
-                .transpose()?
-                .unwrap_or_default();
-            collect("graphics", array(&index["graphics"]));
-        }
-        if kind.is_none() {
-            report["summary"] = summary;
-        }
-        ensure!(
-            report.as_object().unwrap().len() > 1,
-            "Unsupported project inventory kind."
-        );
-        Ok(report)
-    }
-
-    pub fn diff(&self, selector: Option<&str>) -> Result<Vec<Value>> {
-        let selected = selector.map(|s| self.screen(s)).transpose()?;
-        let mut result = Vec::new();
-        let baseline: BTreeMap<_, _> = self
-            .view
-            .state
-            .baseline
-            .iter()
-            .map(|b| (&b.path, &b.hash))
-            .collect();
-        let paths: BTreeSet<_> = self
-            .sources()
-            .iter()
-            .chain(baseline.keys().copied())
-            .collect();
-        for path in paths {
-            if selected.is_some_and(|s| !s.contains(path)) {
-                continue;
-            }
-            let base_path = format!("{BASELINE}{path}");
-            let before = baseline.get(path).copied();
-            if let Some(stamp) = before {
-                ensure!(
-                    self.files()[&base_path].version.eq_ignore_ascii_case(stamp),
-                    Problem(
-                        "baseline_changed",
-                        format!("The original snapshot for '{path}' was modified.")
-                    )
-                );
-            }
-            let after = self
-                .sources()
-                .contains(path)
-                .then(|| self.files()[path].version.to_lowercase());
-            if before.is_some_and(|s| after.as_ref().is_some_and(|a| s.eq_ignore_ascii_case(a))) {
-                continue;
-            }
-            let status = if before.is_none() {
-                "added"
-            } else if after.is_none() {
-                "removed"
-            } else {
-                "modified"
-            };
-            let lines = if status == "modified" && path.to_ascii_lowercase().ends_with(".hmi.yml") {
-                diff_lines(text(&self.read(&base_path)?)?, text(&self.read(path)?)?)
-            } else {
-                Value::Null
-            };
-            result.push(json!({"path":path,"status":status,"beforeHash":before,"afterHash":after,"lines":lines}));
-        }
-        Ok(result)
+        let index = if matches!(kind, None | Some("graphics")) {
+            self.resource_index("graphics")?
+        } else {
+            Value::Null
+        };
+        let graphics = array(&index["graphics"]);
+        Ok(match kind {
+            Some("objects") => json!({"name":name,"objects":items}),
+            Some("screens") => json!({"name":name,"screens":screens}),
+            Some("tags") => json!({"name":name,"tagTables":tables}),
+            Some("scripts") => json!({"name":name,"scripts":scripts}),
+            Some("faceplates") => json!({"name":name,"faceplates":faceplates}),
+            Some("lists") => json!({"name":name,"lists":lists}),
+            Some("graphics") => json!({"name":name,"graphics":graphics}),
+            Some(kind) => bail!("Unsupported project inventory kind '{kind}'."),
+            None => json!({"name":name,"summary":{
+                "screens":screens.len(), "tagTables":tables.len(), "faceplates":faceplates.len(),
+                "scripts":scripts.len(), "lists":lists.len(), "graphics":graphics.len()
+            },"screens":screens,"objects":selected.map(|_|items)}),
+        })
     }
 
     pub fn check(&self, selector: Option<&str>) -> Result<Vec<Value>> {
@@ -432,32 +259,4 @@ fn preflight(requests: &mut Vec<Value>, issues: &mut Vec<Value>) -> Result<()> {
         );
     }
     Ok(())
-}
-
-fn diff_lines(before: &str, after: &str) -> Value {
-    let before = before.replace("\r\n", "\n").replace('\r', "\n");
-    let after = after.replace("\r\n", "\n").replace('\r', "\n");
-    let old: Vec<_> = before.split('\n').collect();
-    let new: Vec<_> = after.split('\n').collect();
-    let start = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-    let suffix = old[start..]
-        .iter()
-        .rev()
-        .zip(new[start..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut truncated = false;
-    let mut clip = |lines: &[&str]| {
-        let lines = &lines[start..lines.len() - suffix];
-        truncated |= lines.len() > 100;
-        lines
-            .iter()
-            .take(100)
-            .map(|s| {
-                truncated |= s.chars().nth(400).is_some();
-                s.chars().take(400).collect::<String>()
-            })
-            .collect::<Vec<_>>()
-    };
-    json!({"firstLine":start+1,"before":clip(&old),"after":clip(&new),"truncated":truncated})
 }

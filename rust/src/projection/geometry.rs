@@ -1,6 +1,15 @@
 use serde::Serialize;
 use serde_json::Value;
 
+mod sampling;
+
+#[derive(Clone, Copy)]
+pub(super) struct Frame {
+    pub width: f64,
+    pub height: f64,
+    pub checking: bool,
+}
+
 #[derive(Clone, Copy, Debug, Serialize)]
 pub(crate) struct Point {
     pub x: f64,
@@ -156,6 +165,15 @@ fn bounds(data: &Value, kind: &'static str) -> Option<Geometry> {
     })
 }
 
+fn sweep(data: &Value) -> (f64, f64) {
+    (
+        number(data, "StartAngle").unwrap_or(270.0),
+        number(data, "AngleRange")
+            .unwrap_or(90.0)
+            .clamp(-360.0, 360.0),
+    )
+}
+
 fn ellipse(data: &Value, kind: &'static str) -> Option<Geometry> {
     let center = Point {
         x: number(data, "CenterX")?,
@@ -165,10 +183,7 @@ fn ellipse(data: &Value, kind: &'static str) -> Option<Geometry> {
     let rx = number(data, "RadiusX").or(radius).filter(|v| *v > 0.0)?;
     let ry = number(data, "RadiusY").or(radius).filter(|v| *v > 0.0)?;
     let points = (kind != "ellipse").then(|| {
-        let start = number(data, "StartAngle").unwrap_or(0.0);
-        let range = number(data, "AngleRange")
-            .unwrap_or(90.0)
-            .clamp(-360.0, 360.0);
+        let (start, range) = sweep(data);
         let mut points = arc_points(center, rx, ry, start, range);
         if kind == "polygon" {
             points.insert(0, center);
@@ -304,6 +319,60 @@ impl Transform {
             .as_ref()
             .map_or(self, |shape| self.rotate(data, shape));
         (transform, shape)
+    }
+
+    pub(super) fn project_item(
+        self,
+        data: &Value,
+        kind: &str,
+        editor: Option<Frame>,
+    ) -> (Self, Option<Geometry>) {
+        // SIMATIC SD points must be scalar coordinate pairs. Compiled data
+        // may also have flat or nested arrays, handled separately by place().
+        let mut shape = if matches!(kind, "HmiPolyline" | "HmiPolygon")
+            && !data["Points"]
+                .as_array()
+                .is_some_and(|points| points.iter().all(Value::is_string))
+        {
+            None
+        } else {
+            local(data, kind)
+        };
+        if shape.is_none() && editor.is_some_and(|frame| frame.checking) {
+            shape = Some(Geometry {
+                kind: "box",
+                x: number(data, "Left")
+                    .or_else(|| number(data, "CenterX"))
+                    .unwrap_or(0.0),
+                y: number(data, "Top")
+                    .or_else(|| number(data, "CenterY"))
+                    .unwrap_or(0.0),
+                width: number(data, "Width").unwrap_or(0.0).max(0.0),
+                height: number(data, "Height").unwrap_or(0.0).max(0.0),
+                points: None,
+            });
+        }
+        let Some(mut shape) = shape else {
+            return (self, None);
+        };
+        let placed = self.rotate(data, &shape);
+        if let Some(frame) = editor {
+            let ellipse = shape.kind == "ellipse" && placed.rotated();
+            let segment =
+                shape.kind == "polygon" && matches!(kind, "HmiCircleSegment" | "HmiEllipseSegment");
+            if ellipse || segment || shape.kind == "arc" {
+                let angles = if ellipse { (0.0, 360.0) } else { sweep(data) };
+                let mut points = sampling::boundary(&shape, angles, placed, frame);
+                if segment {
+                    points.insert(0, shape.center());
+                }
+                if ellipse {
+                    shape.kind = "polygon";
+                }
+                shape.points = Some(points);
+            }
+        }
+        (placed, shape.on_screen(placed))
     }
 
     pub fn child_origin(self, data: &Value) -> Self {

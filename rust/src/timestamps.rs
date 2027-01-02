@@ -4,18 +4,34 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 pub(crate) fn now() -> String {
-    let value = Timestamp::now();
-    let nanos = value.subsec_nanosecond();
-    let precision = if nanos == 0 {
-        0
-    } else if nanos % 1_000_000 == 0 {
-        3
-    } else if nanos % 1_000 == 0 {
-        6
-    } else {
-        9
-    };
+    created_at(Timestamp::now())
+}
+
+fn created_at(value: Timestamp) -> String {
+    // DateTimeOffset carries 100 ns ticks. Its JSON formatter drops
+    // trailing fractional zeros, including the point for whole seconds.
+    let mut ticks = value.subsec_nanosecond() / 100;
+    let mut precision = 7;
+    while precision > 0 && ticks % 10 == 0 {
+        ticks /= 10;
+        precision -= 1;
+    }
     format!("{:.precision$}", value.display_with_offset(Offset::UTC))
+}
+
+#[test]
+fn project_creation_uses_desktop_tick_precision() {
+    for (input, fraction) in [
+        (".000000000", ""),
+        (".123400000", ".1234"),
+        (".123456789", ".1234567"),
+    ] {
+        let value = format!("2027-01-02T03:04:05{input}Z").parse().unwrap();
+        assert_eq!(
+            created_at(value),
+            format!("2027-01-02T03:04:05{fraction}+00:00")
+        );
+    }
 }
 
 pub(crate) fn parse_compile_time(input: &str) -> Option<String> {

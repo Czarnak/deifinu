@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 
 pub use bundle::{Bundle, Registry, Resolution};
 pub(crate) use pairing::CompiledInputs;
-pub(crate) use publish::move_directory;
 pub use publish::{BundleDestination, validate_path};
+pub(crate) use publish::{move_directory, move_directory_checked};
 
 const MIB: usize = 1024 * 1024;
 const MAX_FILES: usize = 8192;
@@ -203,6 +203,13 @@ impl Workspace {
         paths: impl Iterator<Item = &'a str>,
         read: impl Fn(&str) -> Result<Vec<u8>>,
     ) -> Result<Value> {
+        let files = Self::project_paths(paths)?;
+        let mut ws = Self::default();
+        ws.index(files, |path, _| read(path))?;
+        Ok(ws.inventory())
+    }
+
+    fn project_paths<'a>(paths: impl Iterator<Item = &'a str>) -> Result<Vec<String>> {
         let mut files = Vec::new();
         for path in paths.filter(|path| is_source(&path.to_lowercase())) {
             validate_path(path)?;
@@ -212,15 +219,57 @@ impl Workspace {
                 "SIMATIC SD workspace exceeds the 8192 file limit."
             );
         }
+        Ok(files)
+    }
+
+    /// Editor inventory exposes YAML scalar spellings, including TRUE and null.
+    /// Keep the workspace reader's header, encoding, size and syntax checks.
+    pub(crate) fn project_resources<'a>(
+        paths: impl Iterator<Item = &'a str>,
+        read: impl Fn(&str) -> Result<Vec<u8>>,
+        mut visit: impl FnMut(&str, &[u8], Value) -> Result<()>,
+    ) -> Result<()> {
+        let mut files = Self::project_paths(paths)?;
+        files.sort_unstable_by(|a, b| ordinal(a, b));
         let mut ws = Self::default();
-        ws.index(files, |path, _| read(path))?;
-        Ok(ws.inventory())
+        ws.read_sources(
+            files,
+            |path, _| read(path),
+            |text, events| {
+                projection::parse_with(text, events, |_, scalar, _| Value::String(scalar))
+            },
+        )?;
+        let mut sources: Vec<_> = ws.sources.into_iter().collect();
+        sources.sort_unstable_by(|(a, _), (b, _)| ordinal(a, b));
+        for (path, source) in sources {
+            let key = path.to_ascii_lowercase();
+            if !key.ends_with(SCREEN)
+                && !COMPANIONS
+                    .iter()
+                    .any(|(_, suffix, _)| key.ends_with(suffix))
+            {
+                visit(&path, &source.bytes, source.document)?;
+            }
+        }
+        Ok(())
     }
 
     fn index(
         &mut self,
         files: Vec<String>,
+        read: impl FnMut(&str, usize) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        self.read_sources(files, read, projection::parse)?;
+        self.index_packages();
+        self.screens = catalog::resolve(self);
+        Ok(())
+    }
+
+    fn read_sources(
+        &mut self,
+        files: Vec<String>,
         mut read: impl FnMut(&str, usize) -> Result<Vec<u8>>,
+        parse: fn(&str, &mut usize) -> Result<Value>,
     ) -> Result<()> {
         let mut remaining = 64 * MIB;
         let mut events = 2_000_000;
@@ -250,12 +299,17 @@ impl Workspace {
                     ));
                 }
             }
-            let document = parse_source(&path, &key, &bytes, &mut events, &mut self.diagnostics)?;
+            let document = parse_source(
+                &path,
+                &key,
+                &bytes,
+                &mut events,
+                &mut self.diagnostics,
+                parse,
+            )?;
             self.paths.insert(key, path.clone());
             self.sources.insert(path, Source { bytes, document });
         }
-        self.index_packages();
-        self.screens = catalog::resolve(self);
         Ok(())
     }
 
@@ -389,7 +443,7 @@ fn is_source(key: &str) -> bool {
         || key == ".vci/workspace.vci.exportformats.config"
 }
 
-fn source_paths(root: &Path) -> Result<Vec<String>> {
+pub(crate) fn source_paths(root: &Path) -> Result<Vec<String>> {
     let mut files = vec![];
     let mut folders = vec![root.to_owned()];
     while let Some(folder) = folders.pop() {
@@ -530,6 +584,7 @@ fn parse_source(
     bytes: &[u8],
     events: &mut usize,
     diagnostics: &mut Vec<Diagnostic>,
+    parse: fn(&str, &mut usize) -> Result<Value>,
 ) -> Result<Value> {
     let metadata = key.ends_with(".libinfo") || key.ends_with(".libint");
     if !metadata && !key.ends_with(".hmi.yml") {
@@ -558,7 +613,7 @@ fn parse_source(
         ));
         return Ok(Value::Null);
     }
-    match projection::parse(&text, events) {
+    match parse(&text, events) {
         Ok(value) => Ok(value),
         Err(error) if *events == 0 => Err(error),
         Err(error) => {

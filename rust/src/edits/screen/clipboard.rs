@@ -307,6 +307,12 @@ impl Edit<'_> {
             );
         }
         let candidates = objects::index(src)?;
+        objects::validate_item_keys(
+            text(&clip["source"]),
+            &doc,
+            text(&clip["screen"]),
+            &candidates,
+        )?;
         let mut occupied = items.iter().map(|i| normalized(&i.name)).collect();
         let mut seen = BTreeSet::new();
         let mut refs = References {

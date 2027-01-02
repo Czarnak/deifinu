@@ -1,4 +1,6 @@
 use super::*;
+use anyhow::Context;
+use tree_sitter::Node;
 
 /// A location remains usable while editing another part of the same screen.
 /// Paths are keyed by layer, then by each enclosing group, then by item name.
@@ -78,6 +80,81 @@ pub(super) fn index(screen: &Value) -> Result<Vec<Item>> {
         gather(&mut out, layer, &mut vec![], object)?;
     }
     Ok(out)
+}
+
+// The projection keeps every YAML key's spelling. Structural edits require
+// actual string keys, including for siblings and children outside the move.
+// Check the retained syntax only for names the YAML core schema could type.
+pub(super) fn validate_item_keys(
+    source: &str,
+    document: &Value,
+    screen: &str,
+    items: &[Item],
+) -> Result<()> {
+    if !items.iter().any(|item| {
+        let name = item.name.as_str();
+        name.is_empty()
+            || name.starts_with(['+', '-', '.', '~'])
+            || name.as_bytes()[0].is_ascii_digit()
+            || ["true", "false", "null"]
+                .iter()
+                .any(|value| name.eq_ignore_ascii_case(value))
+    }) {
+        return Ok(());
+    }
+
+    // Both readers preserve mapping order. Use the decoded names to locate
+    // the selected screen, then the original tokens to distinguish quotes.
+    fn child<'a>(node: Node<'a>, parent: &Value, name: &str) -> Result<Node<'a>> {
+        yaml::children(yaml::inner(node)?)
+            .zip(entries(parent))
+            .find(|(_, (key, _))| *key == name)
+            .and_then(|(pair, _)| pair.child_by_field_name("value"))
+            .context("Missing screen mapping.")
+    }
+
+    fn check(parent: Node<'_>, value: &Value) -> Result<()> {
+        if !value["Items"].is_object() {
+            return Ok(());
+        }
+        let items = yaml::inner(child(parent, value, "Items")?)?;
+        for (pair, (_, item)) in yaml::children(items).zip(entries(&value["Items"])) {
+            let key = yaml::inner(
+                pair.child_by_field_name("key")
+                    .context("Missing item name.")?,
+            )?;
+            if key.kind() == "plain_scalar"
+                && key
+                    .named_child(0)
+                    .is_none_or(|node| node.kind() != "string_scalar")
+            {
+                return fail(
+                    "invalid_item",
+                    "A screen item is not a named object mapping.",
+                );
+            }
+            if item["ObjectType"] == "HmiGroup" {
+                check(
+                    pair.child_by_field_name("value")
+                        .context("Missing group.")?,
+                    item,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    let tree = crate::edits::syntax(source, tree_sitter_yaml::LANGUAGE.into())?;
+    let screens = child(tree.root_node(), document, "Screens")?;
+    let root = child(screens, &document["Screens"], screen)?;
+    let value = &document["Screens"][screen];
+    let layers = yaml::inner(child(root, value, "Layers")?)?;
+    for (pair, (_, layer)) in yaml::children(layers).zip(entries(&value["Layers"])) {
+        if let Some(node) = pair.child_by_field_name("value") {
+            check(node, layer)?;
+        }
+    }
+    Ok(())
 }
 
 fn supported(kind: &str) -> bool {

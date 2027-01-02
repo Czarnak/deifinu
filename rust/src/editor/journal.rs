@@ -35,7 +35,7 @@ fn part(root: &Path, name: &str) -> Result<PathBuf> {
 fn acquire(root: &Path, create: bool) -> Result<File> {
     ensure!(
         resolve(root, METADATA)?.is_file() || part(root, "pending.json")?.is_file(),
-        "This folder is not an editable project."
+        "This folder is not an editable project. Create one with project create."
     );
     let mut options = OpenOptions::new();
     options

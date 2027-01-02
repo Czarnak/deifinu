@@ -341,6 +341,7 @@ pub(super) fn edit(input: &Value) -> Result<Value> {
     // between containers. Reuse their paths until the item tree changes.
     let screen = &mut after["Screens"][screen_name];
     let mut index = None;
+    let mut keys_checked = false;
     for op in operations {
         let action = text(&op["op"]);
         if action == "setScreenProperties" {
@@ -349,9 +350,8 @@ pub(super) fn edit(input: &Value) -> Result<Value> {
             }
             continue;
         }
-        if !matches!(action, "moveItem" | "setProperty" | "setText" | "bindTag")
-            && !screen["Layers"].is_object()
-        {
+        let structural = !matches!(action, "moveItem" | "setProperty" | "setText" | "bindTag");
+        if structural && !screen["Layers"].is_object() {
             return reject(
                 error(
                     "invalid_screen_layers",
@@ -366,7 +366,14 @@ pub(super) fn edit(input: &Value) -> Result<Value> {
                 Err(e) => return reject(e, Some(op)),
             };
         }
-        if let Err(e) = edit.apply(screen, op, index.as_deref().unwrap()) {
+        let items = index.as_deref().unwrap();
+        if structural && !keys_checked {
+            if let Err(e) = objects::validate_item_keys(source, &before, screen_name, items) {
+                return reject(e, Some(op));
+            }
+            keys_checked = true;
+        }
+        if let Err(e) = edit.apply(screen, op, items) {
             return reject(e, Some(op));
         }
         if matches!(

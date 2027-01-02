@@ -1,4 +1,5 @@
 //! Offline editing commands use contract 1.0 JSON on stdout.
+use super::usage::EOL;
 use anyhow::{Context, Result, ensure};
 use deifinu::{
     batch::{self, Plan},
@@ -184,7 +185,17 @@ impl EditorCommand {
             } else {
                 editor::error_code(&error)
             };
-            Report::failure(code, &format!("{error:#}"))
+            let message = match code {
+                "invalid_json" if command == "edit screen-file" => {
+                    "Could not read the edit batch or the editor response as JSON.".to_owned()
+                }
+                "invalid_json" => {
+                    "Could not read the edit batch or project data as JSON.".to_owned()
+                }
+                "invalid_encoding" => "Editor inputs must be valid UTF-8.".to_owned(),
+                _ => format!("{error:#}"),
+            };
+            Report::failure(code, &message)
         });
         let ok = if command == "tia verify" {
             report.diagnostics.is_empty()
@@ -198,7 +209,7 @@ impl EditorCommand {
         if command != "edit screen-file" || !report.data.is_null() {
             response["data"] = report.data;
         }
-        writeln!(std::io::stdout().lock(), "{response}")
+        write!(std::io::stdout().lock(), "{response}{EOL}")
             .context("Could not write JSON result. Inspect saved files before retrying.")?;
         Ok(ok)
     }
@@ -208,20 +219,17 @@ impl EditorCommand {
         match self {
             Self::Project(ProjectCommand::Create { project, from }) => {
                 output_check?;
-                editor::create(&project, from.as_deref())?;
-                let project = Project::open(&project)?;
-                report.data = json!({"path":project.root(),"name":project.name(),"screens":project.screens().len()});
+                report.data = editor::create_report(&project, from.as_deref())?;
             }
             Self::Project(ProjectCommand::Inspect {
                 project,
                 screen,
                 kind,
             }) => {
-                report.data =
-                    Project::open(&project)?.inspect(screen.as_deref(), kind.as_deref())?;
+                report.data = Project::inspect_at(&project, screen.as_deref(), kind.as_deref())?;
             }
             Self::Diff { project, screen } => {
-                let files = Project::open(&project)?.diff(screen.as_deref())?;
+                let files = Project::diff_at(&project, screen.as_deref())?;
                 report.changed = files
                     .iter()
                     .filter_map(|f| f["path"].as_str().map(str::to_owned))

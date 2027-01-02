@@ -11,6 +11,7 @@ mod timestamps;
 mod values;
 pub mod vci;
 mod wire;
+mod workspace;
 
 /// Key for case-insensitive ordinal path sets. Case changes must stay
 /// one-to-one (e.g. sharp s is distinct from "SS"). The managed comparer

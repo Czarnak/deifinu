@@ -218,7 +218,7 @@ struct Layout<'a> {
     raw: bool,
 }
 
-fn children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
+pub(crate) fn children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
     let mut cursor = node.walk();
     node.named_children(&mut cursor)
         .filter(|n| n.kind() != "comment")
@@ -226,7 +226,7 @@ fn children(node: Node<'_>) -> impl Iterator<Item = Node<'_>> {
         .into_iter()
 }
 
-fn inner(mut node: Node<'_>) -> Result<Node<'_>> {
+pub(crate) fn inner(mut node: Node<'_>) -> Result<Node<'_>> {
     while matches!(
         node.kind(),
         "stream" | "document" | "block_node" | "flow_node" | "block_sequence_item"
@@ -615,14 +615,24 @@ impl<'a> Layout<'a> {
                     }
                 } else {
                     // Append after the original last field's inline comment.
-                    let last = span.end;
+                    let line_end = self.line_end(span.end);
+                    // Intake verifies complete inserted lines. At EOF there is
+                    // no original terminator to reuse after the last field.
+                    let terminate = line_end == self.source.len()
+                        && a.get("ObjectType").is_some_and(Value::is_string)
+                        && added.keys().all(|key| {
+                            matches!(key.as_str(), "Left" | "Top" | "CenterX" | "CenterY")
+                        });
                     let indent = node.start_position().column;
                     let mut extra = String::new();
                     for (key, next) in added {
                         extra.push_str(&self.added(&key, &next, indent)?);
                     }
-                    let extra = extra.trim_end_matches(self.nl);
-                    let line_end = self.line_end(last);
+                    let extra = if terminate {
+                        &extra
+                    } else {
+                        extra.trim_end_matches(self.nl)
+                    };
                     changes.push((line_end..line_end, format!("{}{extra}", self.nl)));
                     return self.patch(span.start..line_end, changes);
                 }
@@ -789,6 +799,21 @@ mod tests {
             .replace("Łódź", "it''s ready")
             + "  Height: 45\r\n";
         assert_eq!(update(source, &before, &after)?, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn appending_a_position_at_eof_keeps_the_whole_authored_line() -> Result<()> {
+        for nl in ["\n", "\r\n"] {
+            let source = format!("Panel:{nl}  ObjectType: HmiButton{nl}  Width: 12 # 画面");
+            let before = parse(&source)?;
+            let mut after = before.clone();
+            after["Panel"]["Left"] = json!(100);
+            after["Panel"]["Top"] = json!(-4);
+            let expected = format!("{source}{nl}  Left: 100{nl}  Top: -4{nl}");
+            assert_eq!(update(&source, &before, &after)?, expected);
+            assert_eq!(update(&format!("{source}{nl}"), &before, &after)?, expected);
+        }
         Ok(())
     }
 

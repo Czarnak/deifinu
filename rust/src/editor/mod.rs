@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bundle::{Bundle, State};
-pub use bundle::{Screen, create, create_from_document};
+pub use bundle::{Screen, create, create_from_document, create_report};
 pub use embed::EmbedPlan;
 pub use handoff::Handoff;
 pub use history::undo;
@@ -115,10 +115,31 @@ impl Project {
         Self::capture(&root)
     }
 
+    /// Keep a reader's stable view under the same cooperative writer lock
+    /// from recovery through the last source or companion read.
+    pub fn inspect_at(path: &Path, selector: Option<&str>, kind: Option<&str>) -> Result<Value> {
+        let root = absolute(path)?;
+        let _lock = journal::lock(&root)?;
+        Self::capture(&root)?.inspect(selector, kind)
+    }
+
+    pub fn diff_at(path: &Path, selector: Option<&str>) -> Result<Vec<Value>> {
+        let root = absolute(path)?;
+        let _lock = journal::lock(&root)?;
+        // A missing working copy is a removal. Never hand a partially
+        // loaded project to an editor or publish it as a new project.
+        Self::snapshot(&root, true)?.diff(selector)
+    }
+
     fn capture(root: &Path) -> Result<Self> {
+        Self::snapshot(root, false)
+    }
+
+    fn snapshot(root: &Path, allow_removed: bool) -> Result<Self> {
         let pending = Changes::new();
         let (bundle, state) = bundle::read(root, &pending, None)?;
-        let files = bundle
+        let mut files = BTreeMap::new();
+        for path in bundle
             .entries(root)?
             .into_iter()
             .chain(std::iter::once(METADATA.to_owned()))
@@ -128,14 +149,15 @@ impl Project {
                     .iter()
                     .map(|b| format!("{BASELINE}{}", b.path)),
             )
-            .map(|path| {
-                Ok((
-                    path.clone(),
-                    paths::version(&resolve(root, &path)?)?
-                        .with_context(|| format!("Missing project file '{path}'."))?,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
+        {
+            match paths::version(&resolve(root, &path)?)? {
+                Some(version) => {
+                    files.insert(path, version);
+                }
+                None if allow_removed && bundle.sources.contains(&path) => {}
+                None => bail!("Missing project file '{path}'."),
+            }
+        }
         let saved = Arc::new(Snapshot {
             bundle,
             state,
@@ -185,12 +207,12 @@ impl Project {
     }
 
     pub fn screen(&self, selector: &str) -> Result<&Screen> {
-        let path = selector.replace('\\', "/").to_lowercase();
-        let path = path.strip_prefix("source/").unwrap_or(&path);
+        let path = crate::ordinal_path_key(&selector.replace('\\', "/"));
+        let path = path.strip_prefix("SOURCE/").unwrap_or(&path);
         if let Some(exact) = self
             .screens()
             .iter()
-            .find(|s| s.source_path.to_lowercase() == path)
+            .find(|s| crate::ordinal_path_key(&s.source_path) == path)
         {
             return Ok(exact);
         }
@@ -198,7 +220,7 @@ impl Project {
         let screen = matches.next().ok_or_else(|| {
             Problem(
                 "screen_not_found",
-                format!("No screen named '{selector}' in the project."),
+                format!("The project has no screen named '{selector}'."),
             )
         })?;
         ensure!(
@@ -276,7 +298,10 @@ impl Project {
         let mut paths = BTreeSet::new();
         for (path, after) in &pending {
             let lower = path.to_lowercase();
-            ensure!(paths.insert(lower.clone()), "Duplicate path '{path}'.");
+            ensure!(
+                paths.insert(crate::ordinal_path_key(path)),
+                "Duplicate path '{path}'."
+            );
             let source = (base.bundle.sources.contains(path) || next.sources.contains(path))
                 && (lower.ends_with(".hmi.yml") || lower.ends_with(".hmi.js"));
             let view = base.bundle.screens.iter().any(|s| s.view_path == *path)
@@ -317,7 +342,9 @@ impl Project {
         }
         paths.clear();
         ensure!(
-            files.keys().all(|p| paths.insert(p.to_lowercase())),
+            files
+                .keys()
+                .all(|p| paths.insert(crate::ordinal_path_key(p))),
             "Project file paths differ only in case."
         );
         pending.retain(|path, _| files.get(path) != base.files.get(path));

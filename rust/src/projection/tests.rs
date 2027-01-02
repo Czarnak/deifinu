@@ -132,6 +132,112 @@ fn close(actual: &Value, expected: f64) {
     assert!((actual.as_f64().unwrap() - expected).abs() < 1e-6);
 }
 
+fn with_items(items: Value) -> Value {
+    json!({"Screens":{"Demo":{"Width":100,"Height":100,"Layers":{"L":{"Items":items}}}}})
+}
+
+fn items(view: &Value) -> &Value {
+    &view["root"]["children"][0]["children"]
+}
+
+#[test]
+fn desktop_and_editor_default_arcs_start_above_the_center() -> Result<()> {
+    let data = with_items(json!({
+        "Arc":{"ObjectType":"HmiEllipticalArc","CenterX":40,"CenterY":50,"RadiusX":20,"RadiusY":10},
+        "Sector":{"ObjectType":"HmiCircleSegment","CenterX":40,"CenterY":50,"Radius":10}
+    }));
+    for view in [project("Demo", &data)?, project_for_editor("Demo", &data)?] {
+        let arc = &items(&view)[0]["geometry"];
+        assert_eq!(arc["kind"], "arc");
+        close(&arc["points"][0]["x"], 40.0);
+        close(&arc["points"][0]["y"], 40.0);
+        close(&arc["width"], 20.0);
+        close(&arc["height"], 10.0);
+        let segment = &items(&view)[1]["geometry"]["points"];
+        close(&segment[0]["y"], 50.0);
+        close(&segment[1]["y"], 40.0);
+    }
+    Ok(())
+}
+
+#[test]
+fn editor_samples_rotated_extrema_and_short_frame_crossings() -> Result<()> {
+    let data = with_items(json!({
+        "Oval":{"ObjectType":"HmiEllipse","CenterX":50,"CenterY":50,"RadiusX":40,"RadiusY":15,"RotationAngle":37},
+        "Sliver":{"ObjectType":"HmiEllipticalArc","CenterX":-99.99,"CenterY":50,"RadiusX":100,"RadiusY":20,"StartAngle":4,"AngleRange":-8}
+    }));
+    let published = project("Demo", &data)?;
+    let published = items(&published);
+    assert_eq!(
+        published[0]["geometry"]["points"].as_array().unwrap().len(),
+        46
+    );
+    assert_eq!(
+        published[1]["geometry"]["points"].as_array().unwrap().len(),
+        2
+    );
+    for view in [
+        project_for_editor("Demo", &data)?,
+        project_for_validation("Demo", &data)?,
+    ] {
+        let oval = &items(&view)[0]["geometry"];
+        let (sin, cos) = 37_f64.to_radians().sin_cos();
+        close(&oval["width"], 2.0 * (40.0 * cos).hypot(15.0 * sin));
+        close(&oval["height"], 2.0 * (40.0 * sin).hypot(15.0 * cos));
+        let arc = items(&view)[1]["geometry"]["points"].as_array().unwrap();
+        assert_eq!(arc.len(), 7);
+        close(&arc[2]["x"], 0.0);
+        close(&arc[3]["x"], 0.01);
+        close(&arc[4]["x"], 0.0);
+    }
+    Ok(())
+}
+
+#[test]
+fn only_validation_uses_minimum_bounds_for_incomplete_shapes() -> Result<()> {
+    let data = with_items(json!({
+        "Partial":{"ObjectType":"HmiCircle","CenterX":102,"CenterY":-5,"Width":8,"Height":-1},
+        "BadPoints":{"ObjectType":"HmiPolyline","Left":8,"Points":[[0,0],[10,10]]}
+    }));
+    for view in [project("Demo", &data)?, project_for_editor("Demo", &data)?] {
+        assert!(items(&view)[0]["geometry"].is_null());
+        assert!(items(&view)[1]["geometry"].is_null());
+        assert_eq!(view["diagnostics"].as_array().unwrap().len(), 2);
+    }
+    let validation = project_for_validation("Demo", &data)?;
+    let bounds = &items(&validation)[0]["geometry"];
+    close(&bounds["x"], 102.0);
+    close(&bounds["y"], -5.0);
+    close(&bounds["width"], 8.0);
+    close(&bounds["height"], 0.0);
+    close(&items(&validation)[1]["geometry"]["x"], 8.0);
+    Ok(())
+}
+
+#[test]
+fn absolute_group_pivot_and_normalized_child_preserve_dynamic_properties() -> Result<()> {
+    let data = with_items(json!({
+        "Group":{"ObjectType":"HmiGroup","Left":40,"Top":30,"Width":20,"Height":10,"RotationAngle":90,
+            "RotationCenterPlacement":"AbsoluteToContainer","RotationCenterX":40,"RotationCenterY":30,"Visible":false,
+            "Items":{"Child":{"ObjectType":"HmiRectangle","Left":4,"Top":2,"Width":8,"Height":4,
+                "RotationAngle":90,"RotationCenterPlacement":"NormedFromCenter","RotationCenterX":-1,"RotationCenterY":1,
+                "Dynamics":{"Move":{"Property":"Left","Tag":"SourceTag"}}}}
+        }
+    }));
+    for view in [project("Demo", &data)?, project_for_editor("Demo", &data)?] {
+        let group = &items(&view)[0];
+        close(&group["geometry"]["x"], 30.0);
+        let child = &group["children"][0];
+        assert_eq!(child["visible"], false);
+        assert_eq!(child["properties"]["Dynamics"]["Move"]["Property"], "Left");
+        close(&child["geometry"]["x"], 26.0);
+        close(&child["geometry"]["y"], 34.0);
+        close(&child["geometry"]["width"], 8.0);
+        close(&child["geometry"]["height"], 4.0);
+    }
+    Ok(())
+}
+
 #[test]
 fn computes_geometry_for_relative_points_and_rotated_arcs() {
     let view = screen(
