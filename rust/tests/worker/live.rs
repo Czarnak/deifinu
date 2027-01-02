@@ -431,6 +431,81 @@ fn malformed_export_result_fields_are_protocol_errors() {
 }
 
 #[test]
+fn live_bundle_never_requests_lists_or_substitutes_editable_yaml_for_bad_compiled_lists() {
+    let live = Live::new();
+    let saved = live.project.parent().unwrap().join("IM/HMI/I/1/Saved");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/producer-rdf");
+    let catalog = "general/ChromIdentification.rdf";
+    fs::create_dir_all(saved.join("general")).unwrap();
+    fs::copy(
+        fixture.join("project/IM/HMI/I/1/Saved").join(catalog),
+        saved.join(catalog),
+    )
+    .unwrap();
+    fs::write(
+        saved.join("DownloadTask.xml"),
+        r#"<DownloadTask><ProjectInfo ESProjectName="Test" ESDeviceName="HMI2"/></DownloadTask>"#,
+    )
+    .unwrap();
+    fs::write(
+        saved.join("general/textListLibrary.rdf"),
+        "unsupported list catalog",
+    )
+    .unwrap();
+
+    let screen = fs::read_to_string(fixture.join("text-only-screen.hmi.yml"))
+        .unwrap()
+        .replace("ResourceList: Mode", "ResourceList: list-17");
+    let main = "Panel/Screens/Overview.screen.hmi.yml";
+    let decoy = "TextLists:\n  list-17:\n    Id: 17\n    Entries:\n      Zero:\n        Value: 0\n        Text: From editable YAML\n";
+    let result = live.run(
+        &[
+            "--project", live.project.to_str().unwrap(),
+            "--screen", "Overview",
+            "--compiled", saved.to_str().unwrap(),
+            "--json",
+        ],
+        |request, response| {
+            if request["method"] != "hmi.export" {
+                return;
+            }
+            assert_eq!(
+                request["params"],
+                json!({
+                    "processId":42,"projectPath":live.project,"device":"HMI2","screens":["Overview"],
+                    "allScreens":false,"tags":true,"includeEmptyTagTables":false,"scripts":true,
+                    "workFolder":request["params"]["workFolder"]
+                })
+            );
+            let folder = Path::new(request["params"]["workFolder"].as_str().unwrap());
+            let files = [(main, screen.as_str()), ("Panel/Text lists/Values.hmi.yml", decoy)]
+                .map(|(relative, text)| {
+                    let path = folder.join(relative);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, text).unwrap();
+                    json!({"path":relative,"bytes":text.len(),"sha256":sha256_hex(text.as_bytes())})
+                });
+            response["availableScreens"] = json!([{"name":"Overview","group":""}]);
+            response["exportedScreens"] = json!([{"name":"Overview","path":main}]);
+            response["notFound"] = json!([]);
+            response["manifest"]["files"] = json!(files);
+        },
+    );
+    result.expect(1);
+    assert_eq!(result.requests.len(), 2);
+    assert_eq!(result.requests[0]["method"], "session.attach");
+    assert_eq!(result.requests[1]["method"], "hmi.export");
+    assert!(result.stderr.contains("list-17"), "{}", result.stderr);
+    let report: Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(report["code"], "compiled-dependencies-incomplete");
+    assert_eq!(
+        report["diagnostics"],
+        json!([{"code":"required-text-list"}])
+    );
+    assert!(!live.output.exists());
+}
+
+#[test]
 fn compiled_selection_is_pinned_before_discovery_and_rechecked_before_publication() {
     let live = Live::new();
     let saved = live.project.parent().unwrap().join("IM/HMI/I/1/Saved");

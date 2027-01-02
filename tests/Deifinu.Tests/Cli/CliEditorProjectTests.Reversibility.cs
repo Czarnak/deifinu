@@ -10,6 +10,7 @@ namespace Deifinu.Tests.Cli;
 public sealed partial class CliEditorProjectTests(Xunit.Abstractions.ITestOutputHelper log)
 {
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(true, "\r\n")]
     [InlineData(false, "\n")]
     public async Task EveryPrefixRestoresItsBytesReferencesAndView(bool bom, string newline)

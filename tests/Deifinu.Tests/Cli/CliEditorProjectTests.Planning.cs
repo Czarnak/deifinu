@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Xunit;
 
@@ -8,6 +7,7 @@ namespace Deifinu.Tests.Cli;
 public sealed partial class CliEditorProjectTests
 {
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(true)]
     [InlineData(false)]
     public async Task ScreenAndProjectPlansAgreeBeforeTheirSeparatePublicationSteps(bool addCompanions)
@@ -92,91 +92,5 @@ public sealed partial class CliEditorProjectTests
         Assert.Equal(originalHash, await InspectHash(project));
         Assert.Equal(original, File.ReadAllBytes(source));
         Assert.Equal(originalView, File.ReadAllBytes(view));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ReportingFailureIdentifiesPublishedEdits(bool file)
-    {
-        var (project, input, ops, _) = await CreateProject();
-        File.WriteAllText(ops, """
-            {"screen":"Test","operations":[{"op":"moveItemBy","item":"Start","dx":28,"dy":0}]}
-            """);
-        var directory = Path.Combine(_root.FullName, "copy");
-        var warning = file
-            ? await InterruptReport("edit", "screen-file", input, "--ops", ops, "--out", directory)
-            : await InterruptReport("edit", "apply", project, "--ops", ops);
-        var path = file
-            ? Path.Combine(directory, Path.GetFileName(input))
-            : Path.Combine(project, "source", SourcePath);
-        Assert.Contains("Left: 40", File.ReadAllText(path));
-        Assert.Contains(file ? "copy was published" : "project was updated", warning);
-        Assert.Contains("before retrying", warning);
-    }
-
-    [Fact]
-    public async Task ReportingFailureNeverReplaysUndoOrClaimsAnUnwrittenEdit()
-    {
-        var (project, _, ops, _) = await CreateProject();
-        var source = Path.Combine(project, "source", SourcePath);
-        var history = Path.Combine(project, EditorProjectHistory.RelativePath);
-        var dry = await InterruptReport("edit", "apply", project, "--ops", ops, "--dry-run");
-        Assert.DoesNotContain("project was updated", dry);
-        Assert.False(File.Exists(history));
-
-        using var first = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
-        var bytes = File.ReadAllBytes(history);
-        var noop = await InterruptReport("edit", "apply", project, "--ops", ops);
-        Assert.DoesNotContain("project was updated", noop);
-        Assert.Equal(bytes, File.ReadAllBytes(history));
-        File.WriteAllText(ops, Operations.Replace("40", "65"));
-        using var second = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops);
-
-        var warning = await InterruptReport("edit", "undo", project);
-        Assert.Contains("project was updated", warning);
-        Assert.Contains("Left: 40", File.ReadAllText(source));
-        using var remaining = JsonDocument.Parse(File.ReadAllBytes(history));
-        Assert.Single(remaining.RootElement.GetProperty("steps").EnumerateArray());
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task LosingBothReportChannelsStillReturnsFailureAfterOneWrite(bool shared)
-    {
-        var (project, _, ops, _) = await CreateProject();
-        using var output = new InterruptedOutput();
-        using var error = new InterruptedOutput();
-        var cli = new CliApp(() => throw new InvalidOperationException(), _workers, output, shared ? output : error);
-        Assert.Equal(1, await cli.RunAsync(["edit", "apply", project, "--ops", ops]));
-        Assert.Equal(1, output.Attempts);
-        Assert.Equal(shared ? 0 : 1, error.Attempts);
-        using var history = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(project, EditorProjectHistory.RelativePath)));
-        Assert.Single(history.RootElement.GetProperty("steps").EnumerateArray());
-    }
-
-    private async Task<string> InterruptReport(params string[] args)
-    {
-        using var output = new InterruptedOutput();
-        using var error = new StringWriter();
-        var cli = new CliApp(() => throw new InvalidOperationException(), _workers, output, error);
-        Assert.Equal(1, await cli.RunAsync(args));
-        Assert.Equal(1, output.Attempts);
-        Assert.Equal("{", output.ToString());
-        Assert.Contains("could not write", error.ToString());
-        return error.ToString();
-    }
-
-    private sealed class InterruptedOutput : StringWriter
-    {
-        public int Attempts { get; private set; }
-
-        public override void WriteLine(string? value)
-        {
-            Attempts++;
-            Write(value![0]);
-            throw new IOException("Report interrupted.");
-        }
     }
 }

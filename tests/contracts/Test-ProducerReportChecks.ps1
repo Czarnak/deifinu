@@ -1,18 +1,20 @@
 # Exercise the CI check against copies of the actual producer reports. Never alter the originals.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$ReportDirectory, [switch]$ProjectCrossClient)
+param([Parameter(Mandatory)][string]$ReportDirectory, [switch]$ProjectCrossClient, [switch]$ImportVerification)
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $verify = Join-Path $PSScriptRoot 'Test-ProducerReports.ps1'
 $native = Join-Path $ReportDirectory 'native-desktop-producer.trx'
 $web = Join-Path $ReportDirectory ($ProjectCrossClient ? 'project-cross-client.json' : 'producer-contract.json')
-& $verify -NativeReport $native -WebReport $web -ProjectCrossClient:$ProjectCrossClient -Verbose
+if ($ImportVerification) { $web = Join-Path $ReportDirectory 'import-verification.json' }
+$suiteOptions = @{ ProjectCrossClient = $ProjectCrossClient; ImportVerification = $ImportVerification }
+& $verify -NativeReport $native -WebReport $web @suiteOptions -Verbose
 
 function Assert-ReportRejected([string]$Suite, [string]$Change, [string]$File, [string]$Reason) {
     $reports = @{NativeReport = $native; WebReport = $web}
     $reports["${Suite}Report"] = $File
-    try { & $verify @reports -ProjectCrossClient:$ProjectCrossClient }
+    try { & $verify @reports @suiteOptions }
     catch {
         if ($Reason -and $_.Exception.Message -notlike "*$Reason*") { throw }
         return

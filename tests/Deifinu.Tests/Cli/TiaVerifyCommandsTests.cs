@@ -2,7 +2,6 @@ using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Vci.ImportPlanning;
@@ -10,7 +9,7 @@ using Xunit;
 
 namespace Deifinu.Tests.Cli;
 
-public sealed class TiaVerifyCommandsTests : IDisposable
+public sealed partial class TiaVerifyCommandsTests : IDisposable
 {
     private const string SourcePath = "PC station/DF_RT/Screens/Test.screen.hmi.yml";
     private const string Device = "PC station/DF_RT";
@@ -34,18 +33,14 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-tia-verify-");
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void ApprovedPackageAcceptsASeparateIdenticalFreshExport()
     {
         var (handoff, fresh) = CreatePlan();
         Write(fresh, SourcePath, Screen);
 
         // Content and paths establish equality. Project identity is verified by the live session.
-        using var activity = new Activity("CLI verification").Start();
-        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 0);
-        Assert.Equal(
-            ["deifinu.import.plan.read", "deifinu.import.plan.parse", "deifinu.import.plan.index", "deifinu.import.fresh.read"],
-            activity.Events.Select(e => e.Name).Where(name => name.StartsWith("deifinu.import.", StringComparison.Ordinal))
-        );
+        using var report = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 0);
 
         Assert.True(
             report
@@ -57,6 +52,24 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     }
 
     [Fact]
+    public void DesktopComparisonReadsTheApprovedPlanAndFreshExportOnce()
+    {
+        var (handoff, fresh) = CreatePlan();
+        Write(fresh, SourcePath, Screen);
+
+        using var activity = new Activity("Desktop verification").Start();
+        var comparison = EditorImportComparison.ReadHandoff(handoff, fresh);
+        var pair = comparison.ReadScreen(SourcePath);
+        Assert.Equal(Screen, pair.Expected?.Source);
+        Assert.Equal(Screen, pair.Actual?.Source);
+        Assert.Equal(
+            ["deifinu.import.plan.read", "deifinu.import.plan.parse", "deifinu.import.plan.index", "deifinu.import.fresh.read"],
+            activity.Events.Select(e => e.Name).Where(name => name.StartsWith("deifinu.import.", StringComparison.Ordinal))
+        );
+    }
+
+    [Fact]
+    [Trait("CliContract", "Process")]
     public void ACompanionAddedToAnApprovedPackageInvalidatesTheComparison()
     {
         var (handoff, fresh) = CreatePlan();
@@ -66,7 +79,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
             + VciImportScreenStamp.EventSuffix;
         Write(Path.Combine(handoff, "approved"), extra, "export function Handler() {}\n");
 
-        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+        using var report = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 1);
 
         var diagnostic = Assert.Single(
             report.RootElement.GetProperty("diagnostics").EnumerateArray()
@@ -76,6 +89,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("screens")]
     [InlineData("assets")]
     public void NullHandoffRowReportsStructuredFailure(string collection)
@@ -88,20 +102,21 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         plan[collection]!.AsArray().Add((JsonNode?)null);
         File.WriteAllText(path, plan.ToJsonString());
 
-        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+        using var report = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 1);
 
         var diagnostic = Assert.Single(report.RootElement.GetProperty("diagnostics").EnumerateArray());
         Assert.Equal("tia_verify_failed", diagnostic.GetProperty("code").GetString());
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void DuplicateFreshScreenNamesCannotSatisfyAnExactPath()
     {
         var (handoff, fresh) = CreatePlan();
         Write(fresh, SourcePath, Screen);
         Write(fresh, Device + "/Screens/Other/Test.screen.hmi.yml", Screen);
 
-        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+        using var report = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 1);
 
         var diagnostic = Assert.Single(
             report.RootElement.GetProperty("diagnostics").EnumerateArray()
@@ -111,6 +126,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("empty")]
     [InlineData("null collection")]
     [InlineData("duplicate")]
@@ -154,7 +170,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         File.WriteAllText(path, plan.ToJsonString());
         var before = Snapshot();
 
-        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+        using var report = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 1);
 
         var diagnostic = Assert.Single(report.RootElement.GetProperty("diagnostics").EnumerateArray());
         Assert.Equal("tia_verify_failed", diagnostic.GetProperty("code").GetString());
@@ -165,13 +181,14 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void DirectVerificationReportsDifferencesFromAReadOnlyPair()
     {
         var expected = Write(_root.FullName, "expected/Test.screen.hmi.yml", Screen);
         var changed = Screen.Replace("Width: 90", "Width: 95", StringComparison.Ordinal);
         var actual = Write(_root.FullName, "actual/Test.screen.hmi.yml", changed);
 
-        using var report = Run(new(expected, Actual: actual), expectedExit: 1);
+        using var report = TiaVerifyProcess.Screens(expected, actual, expectedExit: 1);
 
         Assert.NotEmpty(report.RootElement.GetProperty("diagnostics").EnumerateArray());
         Assert.Equal(Screen, File.ReadAllText(expected));
@@ -179,6 +196,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void RepeatedJsonPropertyCannotConcealAnInvalidCollection()
     {
         var (handoff, fresh) = CreatePlan();
@@ -187,7 +205,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         var json = File.ReadAllText(path);
         File.WriteAllText(path, json.Insert(1, "\"screens\":[null],"));
 
-        using var report = Run(new(handoff, TargetExport: fresh), expectedExit: 1);
+        using var report = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 1);
         var diagnostic = Assert.Single(report.RootElement.GetProperty("diagnostics").EnumerateArray());
         Assert.Equal("tia_verify_failed", diagnostic.GetProperty("code").GetString());
     }
@@ -211,6 +229,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CachedComparisonRejectsReplacedPlanAndPackageEvenWithTheSameDeclaredId()
     {
         var (handoff, fresh) = CreatePlan();
@@ -254,7 +273,7 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         var pair = next.ReadExport(fresh).ReadScreen(SourcePath);
         Assert.Equal(replacement, pair.Expected?.Source);
         Assert.Equal(replacement, pair.Actual?.Source);
-        using var verified = Run(new(handoff, TargetExport: fresh), expectedExit: 0);
+        using var verified = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 0);
         Assert.Equal(original.PlanId, verified.RootElement.GetProperty("hash").GetString());
 
         static Task CheckScreen(string name, EditorImportVerificationFiles files)
@@ -343,13 +362,25 @@ public sealed class TiaVerifyCommandsTests : IDisposable
         return path;
     }
 
-    private static JsonDocument Run(TiaVerifyOptions options, int expectedExit)
-    {
-        using var output = new StringWriter();
-        var exit = new TiaVerifyCommands(output).Run(options);
-        Assert.True(exit == expectedExit, output.ToString());
-        return JsonDocument.Parse(output.ToString());
-    }
-
     public void Dispose() => _root.Delete(recursive: true);
+}
+
+internal static class TiaVerifyProcess
+{
+    internal static JsonDocument Handoff(string handoff, string fresh, int expectedExit) =>
+        Run(handoff, "--target-export", fresh, expectedExit);
+
+    internal static JsonDocument Screens(string expected, string actual, int expectedExit) =>
+        Run(expected, "--actual", actual, expectedExit);
+
+    private static JsonDocument Run(string source, string option, string comparison, int expectedExit)
+    {
+        var result = CliProcess.Run("tia", "verify", source, option, comparison);
+        Assert.True(
+            result.ExitCode == expectedExit,
+            $"Expected exit {expectedExit}, got {result.ExitCode}.\n{result.Output}\n{result.Error}"
+        );
+        Assert.Empty(result.Error);
+        return JsonDocument.Parse(result.Output);
+    }
 }

@@ -4,11 +4,9 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Deifinu.App;
 using Deifinu.App.Bridge;
-using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Editor;
 using Deifinu.Core.HostMessages;
-using Deifinu.Core.Vci;
 using Xunit;
 
 namespace Deifinu.Tests.App;
@@ -242,6 +240,7 @@ public sealed class EditorProjectBridgeTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void NativeSaveRenamesAndDeletesADraftScreenInPlace()
     {
         using var host = Host();
@@ -308,13 +307,39 @@ public sealed class EditorProjectBridgeTests : IDisposable
 
         JsonElement SaveScreenChange(JsonElement descriptor, object command)
         {
-            var plan = EditorProjectDrafts.Plan(
-                EditorProject.Open(Project),
-                JsonSerializer.SerializeToElement(command, command.GetType()),
-                null,
-                ProjectView
+            // Produce the requested edit on a separate project. Only the bridge
+            // can write to the active project and create its transaction history.
+            var copy = _root.CreateSubdirectory($"{Guid.NewGuid():N}.deifinu").FullName;
+            var original = EditorProjectSnapshot.Capture(EditorProject.Open(Project));
+            foreach (var file in original.Files)
+            {
+                var target = Path.Combine(copy, file.Path);
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.WriteAllBytes(target, original.Read(file.Path, file.Version));
+            }
+            var batch = Path.Combine(_root.FullName, "operations.json");
+            File.WriteAllText(batch, JsonSerializer.Serialize(new { operations = new[] { command } }));
+            var result = CliProcess.Run("edit", "apply", copy, "--ops", batch);
+            Assert.True(result.ExitCode == 0, $"{result.Output} {result.Error}");
+            Assert.Empty(result.Error);
+            using var report = JsonDocument.Parse(result.Output);
+            Assert.DoesNotContain(
+                report.RootElement.GetProperty("diagnostics").EnumerateArray(),
+                item => item.GetProperty("severity").GetString() == "error"
             );
-            Assert.DoesNotContain(plan.Diagnostics, item => item.Severity == "error");
+            var edited = EditorProjectSnapshot.Open(copy);
+            var before = original.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+            var after = edited.Files.ToDictionary(file => file.Path, StringComparer.Ordinal);
+            var changes = before.Keys
+                .Union(after.Keys, StringComparer.Ordinal)
+                .Where(path => before.GetValueOrDefault(path) != after.GetValueOrDefault(path))
+                .Select(path => new
+                {
+                    path,
+                    base64 = after.TryGetValue(path, out var file)
+                        ? Convert.ToBase64String(edited.Read(path, file.Version))
+                        : null,
+                });
             return Descriptor(
                 Call(
                     host,
@@ -322,32 +347,12 @@ public sealed class EditorProjectBridgeTests : IDisposable
                     new
                     {
                         sessionId = descriptor.GetProperty("sessionId").GetString(),
-                        changes = plan.Changes.Select(change => new
-                        {
-                            path = change.Path,
-                            base64 = change.After is { } bytes
-                                ? Convert.ToBase64String(bytes)
-                                : null,
-                        }),
+                        changes,
                     }
                 )
             );
         }
 
-        byte[] ProjectView(ScreenDraftProjection input)
-        {
-            var projection = _root.CreateSubdirectory(Guid.NewGuid().ToString("N")).FullName;
-            foreach (var (path, bytes) in input.SourceFiles)
-            {
-                var target = Path.Combine(projection, path);
-                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                File.WriteAllBytes(target, bytes);
-            }
-            var screen = Assert.Single(VciWorkspaceReader.Read(projection).Screens);
-            return Encoding.UTF8.GetBytes(
-                ProtocolJson.Serialize(VciScreenProjector.Project(screen))
-            );
-        }
     }
 
     [Fact]

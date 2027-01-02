@@ -2,13 +2,23 @@
 param(
     [Parameter(Mandatory)][string]$NativeReport,
     [Parameter(Mandatory)][string]$WebReport,
-    [switch]$ProjectCrossClient
+    [switch]$ProjectCrossClient,
+    [switch]$ImportVerification
 )
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 $cases = Import-PowerShellDataFile -LiteralPath (Join-Path $PSScriptRoot 'producer-cases.psd1')
 $webSuite = 'Web'
+if ($ImportVerification) {
+    if ($ProjectCrossClient) { throw 'Select only one contract suite.' }
+    $webSuite = 'ImportVerification'
+    $cases[$webSuite] = @(
+        'checks desktop preflight and seeded readback verdicts in both directions'
+        'matches public tia verify screen pairs to desktop readback in both directions'
+        'matches public tia verify handoffs to desktop readback in both directions'
+    )
+}
 if ($ProjectCrossClient) {
     # A separate Vitest report, with the same row, summary and negative checks.
     $webSuite = 'ProjectCrossClient'

@@ -3,7 +3,6 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using Deifinu.Cli;
 using Deifinu.Core.Faceplates;
 using Deifinu.Core.Vci;
 using Xunit;
@@ -575,7 +574,7 @@ internal static class VciBundleAssertions
         var producer = manifest.GetProperty("producer");
         Assert.Equal(2, producer.EnumerateObject().Count());
         Assert.Equal("Deifinu", producer.GetProperty("name").GetString());
-        var productVersion = typeof(CliApp)
+        var productVersion = typeof(VciSessionDocument)
             .Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!
             .InformationalVersion.Split('+')[0];
         Assert.Equal(productVersion, producer.GetProperty("version").GetString());

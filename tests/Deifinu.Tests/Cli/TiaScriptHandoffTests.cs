@@ -1,6 +1,4 @@
-using System.Text.Json;
 using System.Text.Json.Nodes;
-using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Vci.ImportPlanning;
 using Xunit;
@@ -40,6 +38,7 @@ public sealed class TiaScriptHandoffTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-tia-scripts-");
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void NewScriptHandoffIncludesBothFilesAndVerifiesReadback()
     {
         var export = _root.CreateSubdirectory("export").FullName;
@@ -66,7 +65,7 @@ public sealed class TiaScriptHandoffTests : IDisposable
 
         Write(fresh, MetadataPath, Metadata.Replace("#DirectExport", "# workspace export"));
         Write(fresh, ModulePath, (Marker + "\n" + authored).Replace("\n", "\r\n"));
-        using var success = RunVerify(handoff, fresh, 0);
+        using var success = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 0);
         Assert.True(success.RootElement.GetProperty("data").GetProperty("assets")[0].GetProperty("equal").GetBoolean());
         foreach (var changed in new[]
         {
@@ -76,7 +75,7 @@ public sealed class TiaScriptHandoffTests : IDisposable
         })
         {
             Write(fresh, ModulePath, changed);
-            using var failure = RunVerify(handoff, fresh, 1);
+            using var failure = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 1);
             Assert.Equal("fresh_script_source_changed",
                 Assert.Single(failure.RootElement.GetProperty("diagnostics").EnumerateArray()).GetProperty("code").GetString());
         }
@@ -109,6 +108,7 @@ public sealed class TiaScriptHandoffTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public void MixedReviewReopensButNeedsBothChoicesAndFreshInputsToPublish()
     {
         var export = _root.CreateSubdirectory("export").FullName;
@@ -143,7 +143,7 @@ public sealed class TiaScriptHandoffTests : IDisposable
         Write(fresh, MetadataPath, Metadata);
         Write(fresh, ModulePath, Edited);
         Write(fresh, ScreenPath, changed);
-        using var success = RunVerify(handoff, fresh, 0);
+        using var success = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 0);
         var data = success.RootElement.GetProperty("data");
         Assert.True(data.GetProperty("assets")[0].GetProperty("equal").GetBoolean());
         Assert.True(data.GetProperty("screens")[0].GetProperty("equal").GetBoolean());
@@ -168,7 +168,7 @@ public sealed class TiaScriptHandoffTests : IDisposable
             var plan = JsonNode.Parse(original)!;
             mutation(plan);
             File.WriteAllText(planPath, plan.ToJsonString());
-            using var failure = RunVerify(handoff, fresh, 1);
+            using var failure = TiaVerifyProcess.Handoff(handoff, fresh, expectedExit: 1);
             var issue = Assert.Single(failure.RootElement.GetProperty("diagnostics").EnumerateArray());
             Assert.Equal("tia_verify_failed", issue.GetProperty("code").GetString());
             Assert.Equal(Edited, File.ReadAllText(Path.Combine(fresh, ModulePath)));
@@ -188,13 +188,6 @@ public sealed class TiaScriptHandoffTests : IDisposable
         var path = Path.Combine(root, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         File.WriteAllText(path, data);
-    }
-
-    private static JsonDocument RunVerify(string handoff, string fresh, int exitCode)
-    {
-        using var output = new StringWriter();
-        Assert.True(new TiaVerifyCommands(output).Run(new(handoff, TargetExport: fresh)) == exitCode, output.ToString());
-        return JsonDocument.Parse(output.ToString());
     }
 
     public void Dispose() => _root.Delete(recursive: true);

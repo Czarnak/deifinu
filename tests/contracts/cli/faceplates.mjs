@@ -147,6 +147,7 @@ export function runFaceplates(dir, invoke, save) {
     cpSync(realpathSync(fixture), project, { recursive: true, force: false, errorOnExist: true });
     assert.deepEqual(snapshot(project), initial);
     const results = exercise(root, prefix, reader, writer, invoke, save);
+    save(prefix + ".json", { reader, writer, results });
     baseline ??= results;
     compare(ids, baseline, results);
     assert.deepEqual(snapshot(fixture), initial);

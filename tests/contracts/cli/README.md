@@ -53,3 +53,42 @@ separate. Subsequent rounds alternate execution order and report the median, nea
 and peak working set. Timing excludes staging, comparison and the PowerShell startup. Check
 the output before interpreting timings. A short reference-only run is a baseline, not evidence
 of a speedup.
+
+## Required Windows comparison before the switch
+
+Follow the Windows job in `.github/workflows/ci.yml`. Record each host immediately after
+its own Release build in a fresh directory, using the same full Git revision. For example,
+after installing web dependencies and building the web app and reference stubs, run
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$revision = git rev-parse HEAD
+$builds = (New-Item -ItemType Directory priv/cli-builds).FullName
+cargo build --locked --workspace --release
+node tests/contracts/cli/identity.mjs record --role candidate --revision $revision --exe target/release/deifinu-cli.exe --out "$builds/candidate-build.json"
+dotnet build Deifinu.slnx -c Release /p:UseTiaPortalReferenceStubs=true
+node tests/contracts/cli/identity.mjs record --role reference --revision $revision --exe src/Deifinu.Cli/bin/Release/net10.0-windows/deifinu-cli.exe --out "$builds/reference-build.json"
+node --test tests/contracts/cli/contract.test.mjs tests/contracts/cli/faceplates.test.mjs tests/contracts/cli/identity.test.mjs
+./tests/contracts/Test-CliContracts.ps1 -BuildDirectory $builds -ReportDirectory priv/cli-reports
+```
+
+The script copies each build to a fresh portable root without a worker. It compares
+the runner, .NET process and web invocation paths and SHA-256 digests with both
+original builds, including the managed host's sibling assembly. Each faceplate
+report identifies the reader and writer. The two desktop RDF tests in each run
+are independent desktop baselines. They do not invoke either CLI. Keep the
+temporary work directory until verification finishes. It holds the raw evidence.
+
+* `command-inventory.json` covers the command ledger independently of the managed parser.
+  `process-cases.json` lists the exact required xUnit cases. Review inventory changes
+  with the tests. Both executions must pass every case exactly once.
+* Editor operations, screen files, handoffs, the desktop project bridge and the
+  faceplate capture now cross the executable boundary. The independent build
+  uses `/p:ManagedCliReference=false` and runs the full remaining .NET suite with
+  the candidate. The normal build retains managed parser, injected writer,
+  single-read and worker tests during migration.
+* The Rust worker fixture exercises failed list capture. Rust command and startup
+  tests cover parsing, publication and refusal paths. The desktop import tests use
+  the web verifier directly. The web suites compare producer bundles, project
+  changes and import verification against each explicit CLI.

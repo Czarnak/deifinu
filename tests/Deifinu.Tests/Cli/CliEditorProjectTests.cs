@@ -1,14 +1,11 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Deifinu.Cli;
 using Deifinu.Core.Editor;
 using Deifinu.Core.Faceplates;
-using Deifinu.Core.Hosting;
 using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using Deifinu.Core.Vci.ImportPlanning;
-using Deifinu.Tests.Core;
 using Xunit;
 using YamlDotNet.RepresentationModel;
 
@@ -17,6 +14,7 @@ namespace Deifinu.Tests.Cli;
 public sealed partial class CliEditorProjectTests : IDisposable
 {
     private const string SourcePath = "Station/Panel/Screens/Test.screen.hmi.yml";
+    private const string TriggerSuffix = ".screen.VirtualTriggerModule.hmi.js";
     private const string Source = """
         #Version: 2.0
         Screens:
@@ -48,7 +46,6 @@ public sealed partial class CliEditorProjectTests : IDisposable
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory(
         "deifinu-editor-project-"
     );
-    private readonly ScriptedWorkerFactory _workers = new(FakeWorkerBehavior.Real);
 
     private async Task<string> InspectHash(string project, string screen = "Test")
     {
@@ -70,6 +67,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(".screen.VirtualTriggerModule.hmi.js")]
     [InlineData(".screen.Other.hmi.yml")]
     public async Task UndeclaredSiblingPreventsInspectionAndApply(string suffix)
@@ -88,41 +86,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
-    public async Task ValidationDoesNotReopenAnUnchangedScreenCompanion()
-    {
-        var (project, _, ops, _) = await CreateProject();
-        var member = AddCompanion(project, ScreenFileCommands.TriggerSuffix, "// Trigger");
-        File.WriteAllText(ops, """
-            {"screen":"Test","operations":[{"op":"setEvent","item":"Start","event":"Tapped",
-              "action":{"kind":"setTag","tag":"Uncaptured","value":4}}]}
-            """);
-        using var output = new StringWriter();
-        FileStream? held = null;
-        var commands = new EditorProjectCommands(
-            output,
-            new TemporaryWorkspaceStore(Path.Combine(_root.FullName, "workspaces")),
-            request =>
-            {
-                var result = ScreenFileCommands.Edit(request);
-                held = File.Open(member, FileMode.Open, FileAccess.Read, FileShare.None);
-                return result;
-            }
-        );
-        try
-        {
-            var exit = commands.Run(CliCommandKind.ProjectApply, new(project, Batch: ops, DryRun: true));
-            Assert.NotNull(held);
-            Assert.Equal(1, exit);
-            using var report = JsonDocument.Parse(output.ToString());
-            Assert.Equal("tag_not_found", ErrorCode(report));
-        }
-        finally
-        {
-            held?.Dispose();
-        }
-    }
-
-    [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CopyCannotCreateAScreenBesideAnUnknownDestinationCompanion()
     {
         var (project, _, ops, _) = await CreateProject();
@@ -139,6 +103,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(".screen.TextLibrary.hmi.yml", "TextLibraries: {}\r\n")]
     [InlineData(".screen.fontlibrary.hmi.yml", "FontLibraries: {}\r\n")]
     [InlineData(".screen.VirtualEventModule.hmi.js", "// Event\r\n")]
@@ -167,7 +132,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
         Assert.Equal(copied, copy.RootElement.GetProperty("hash").GetString());
         var source = Path.Combine(project, "source", copy.RootElement.GetProperty("data").GetProperty("sourcePath").GetString()!);
         var companion = source[..^".screen.hmi.yml".Length]
-            + (suffix == ".screen.fontlibrary.hmi.yml" ? ScreenFileCommands.FontSuffix : suffix);
+            + (suffix == ".screen.fontlibrary.hmi.yml" ? ".screen.FontLibrary.hmi.yml" : suffix);
         Assert.Equal(File.ReadAllBytes(member), File.ReadAllBytes(companion));
         var savedHistory = File.ReadAllBytes(history);
         File.AppendAllText(companion, "\n");
@@ -204,6 +169,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(".screen.virtualeventmodule.hmi.js")]
     [InlineData(".screen.VirtualTriggerModule.hmi.js")]
     [InlineData(".screen.VirtualTriggerModule.HMI.JS")]
@@ -220,52 +186,13 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
-    [InlineData(".screen.VirtualEventModule.hmi.js")]
-    [InlineData(".screen.VirtualTriggerModule.hmi.js")]
-    [InlineData(".screen.VirtualTriggerModule.HMI.JS")]
-    public async Task RewrittenImportsCannotOverwriteConcurrentCompanionChanges(string suffix)
-    {
-        var (project, ops, member) = await CreateImportProject(suffix);
-        var external = File.ReadAllText(member) + "// external change\r\n";
-        var before = Snapshot();
-        using var output = new StringWriter();
-        var commands = new EditorProjectCommands(
-            output,
-            new TemporaryWorkspaceStore(Path.Combine(_root.FullName, "workspaces")),
-            request =>
-            {
-                var result = ScreenFileCommands.Edit(request);
-                Assert.Contains("Left: 40", result.Source);
-                File.WriteAllText(member, external);
-                return result;
-            }
-        );
-        var exit = commands.Run(CliCommandKind.ProjectApply, new(project, Batch: ops));
-        using var report = JsonDocument.Parse(output.ToString());
-        Assert.Equal(1, exit);
-        Assert.Equal("file_error", ErrorCode(report));
-        var issue = Assert.Single(report.RootElement.GetProperty("diagnostics").EnumerateArray());
-        Assert.Contains("changed while preparing the save", issue.GetProperty("message").GetString());
-        Assert.Empty(report.RootElement.GetProperty("changed").EnumerateArray());
-        Assert.Equal(Encoding.UTF8.GetBytes(external), File.ReadAllBytes(member));
-        var after = Snapshot();
-        Assert.Equal(before.Keys.Order(), after.Keys.Order());
-        foreach (var (path, bytes) in before)
-            Assert.Equal(bytes, after[path]);
-
-        Dictionary<string, byte[]> Snapshot() =>
-            Directory.EnumerateFiles(project, "*", SearchOption.AllDirectories)
-                .Where(path => path != Path.GetFullPath(member))
-                .ToDictionary(path => path, File.ReadAllBytes);
-    }
-
-    [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(true, "file_error")]
     [InlineData(false, "invalid_encoding")]
     public async Task InvalidCompanionsRetainTheirOwnDiagnostic(bool missing, string code)
     {
         var (project, _, ops, _) = await CreateProject();
-        var member = AddCompanion(project, ScreenFileCommands.TriggerSuffix, "// Trigger");
+        var member = AddCompanion(project, TriggerSuffix, "// Trigger");
         if (missing)
             File.Delete(member);
         else
@@ -275,10 +202,11 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task ReinspectAndReconsiderASavedEditAfterAStaleExpectation()
     {
         var (project, _, ops, _) = await CreateProject();
-        var member = AddCompanion(project, ScreenFileCommands.TriggerSuffix, "// Trigger");
+        var member = AddCompanion(project, TriggerSuffix, "// Trigger");
         var source = Path.Combine(project, "source", SourcePath);
         var hash = await InspectHash(project);
         File.AppendAllText(member, "\n");
@@ -304,6 +232,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task RetiredLiveFlagRejectsApplyWithoutChangingTheProject(bool dryRun)
@@ -329,6 +258,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task EditPersistsSourceAndViewerProjectionAndKeepsTheOriginal()
     {
         var (project, input, ops, view) = await CreateProject();
@@ -408,6 +338,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task ScriptAndButtonBatchCommitTogetherAndUndoRestoresTheProject()
     {
         var (project, _, ops, view) = await CreateProject();
@@ -456,6 +387,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task InternalTagCanBeCreatedAndBoundInOneAtomicBatch()
     {
         var (project, _, ops, view) = await CreateProject();
@@ -490,6 +422,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("""{"op":"moveItem","item":"Start","left":40}""")]
     [InlineData("""{"op":"moveItemBy","item":"Start","dx":28,"dy":0}""")]
     [InlineData("""{"op":"setProperty","item":"Start","property":"Left","value":40}""")]
@@ -513,6 +446,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CapturedScreenIdentityIsProtectedButItsObjectsCanChangeAndBeUndone()
     {
         var (project, _, ops, view) = await CreateProject();
@@ -551,6 +485,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task PastingAnItemCommitsAndUndoesItsNewFontCompanion()
     {
         var (project, _, ops, view) = await CreateProject();
@@ -648,6 +583,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("CapturedTag", 0)]
     [InlineData("OtherDeviceTag", 1)]
     public async Task PastedTagBindingsRequireACaptureForTheDestinationDevice(
@@ -776,6 +712,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("Motor{n}", null)]
     [InlineData("motor{n}", "tag_not_found")]
     [InlineData("Remote{n}", "tag_not_found")]
@@ -910,6 +847,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task LocalizedEditSeedsAnEmptyProjectManifestAndUndoRestoresIt()
     {
         var (project, _, ops, _) = await CreateProject();
@@ -958,6 +896,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task NewScreenSingleLanguageItemsMatchMultilingualReadback()
     {
         var (project, ops, source, companion) = await CreateMultilingualDraft("en-US", "pl-PL");
@@ -1005,7 +944,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
 
         JsonDocument Compare(string actual) =>
             JsonDocument.Parse(
-                EditorScriptHost.VerifyScreen(
+                DesktopScreenVerifier.VerifyScreen(
                     JsonSerializer.Serialize(new
                     {
                         expected = new { source = screen, textLibrary },
@@ -1016,6 +955,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task NewScreenButtonKeepsExplicitTranslationsInProjectLanguageOrder()
     {
         var (project, ops, source, companion) = await CreateMultilingualDraft("pl-PL", "en-US");
@@ -1083,6 +1023,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task FirstCheckboxCompanionUsesEveryCapturedProjectLanguage()
     {
         var bundle = CreateFixtureBundle();
@@ -1123,6 +1064,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(false)]
     [InlineData(true)]
     public async Task FirstLocalizedCompanionRejectsAnUncapturedProjectLanguage(bool seedLanguages)
@@ -1175,6 +1117,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("Graphic")]
     [InlineData("AlternateGraphic")]
     public async Task TypedGraphicsRequireOneRetainedPathForTheCapturedName(string property)
@@ -1254,6 +1197,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task SingleBitBindingUsesTheCapturedTagWidth()
     {
         var (project, ops, _) = await CreateBindingProject(Source);
@@ -1278,6 +1222,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("Unsigned32", "DInt", 1)]
     [InlineData("Unsigned32", "LReal", 0)]
     [InlineData("Signed64", "LReal", 1)]
@@ -1319,6 +1264,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task ToggleStateBindingRequiresACapturedBool()
     {
         var toggleSource = Source
@@ -1346,6 +1292,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task RetargetingAnExistingToggleStateBindingAlsoRequiresACapturedBool()
     {
         const string existing =
@@ -1382,6 +1329,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task GraphicListBindingRequiresACapturedEngineeringNameOfTheRightKind()
     {
         var graphicSource = Source
@@ -1416,6 +1364,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task NewFaceplateBindingUsesTheActualDefinitionAndTheExactCapturedTagType()
     {
         var (project, ops, view) = await CreateBindingProject(Source);
@@ -1449,6 +1398,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CapturedFaceplateEventUsesItsOrderedParametersAndRejectsAnUndeclaredEvent()
     {
         var (project, ops, _) = await CreateBindingProject(Source);
@@ -1498,6 +1448,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData(true)]
     [InlineData(false)]
     public async Task FaceplateEventFollowsRenameAndCopyInOneBatch(bool alreadyPlaced)
@@ -1533,6 +1484,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task TriggerReferencesProtectSavedProjectsAndStandaloneCopies()
     {
         var (project, _, ops, view) = await CreateProject();
@@ -1588,6 +1540,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task PropertyScriptCompanionIsPublishedWithTheViewAndRemovedByUndo()
     {
         var rectangle = Source
@@ -1631,6 +1584,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task StandalonePropertyScriptKeepsTheCapturedTriggerBomAndExistingExports()
     {
         var source = Path.Combine(_root.FullName, "Captured.screen.hmi.yml");
@@ -1684,6 +1638,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task ReadyTagActionRequiresAnUnambiguousCapturedTagOnTheScreenDevice()
     {
         var (project, ops, _) = await CreateBindingProject(Source);
@@ -1713,6 +1668,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task DraftPackageRenameAndDeleteKeepTheViewIdentityAndUndoCleanly()
     {
         var (project, _, ops, originalView) = await CreateProject();
@@ -1792,6 +1748,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CheckIncludesCapturedResourcesWhoseSectionsBecameInvalid()
     {
         var export = _root.CreateSubdirectory("capture").FullName;
@@ -1857,6 +1814,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task ScreenFileEventPackageUsesTheActualFilenameStem()
     {
         var screen = Path.Combine(_root.FullName, "Copy.screen.hmi.yml");
@@ -1897,6 +1855,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task ImportHandoffRequiresExactReplacementChoiceAndRechecksTheFreshExport()
     {
         var (project, targetScreen, ops, _) = await CreateProject();
@@ -1962,6 +1921,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task BatchWithASecondInvalidEditDoesNotChangeTheProject()
     {
         var (project, _, ops, view) = await CreateProject();
@@ -1983,6 +1943,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task FailedReplaceRollsBackAnEarlierSourceWrite()
     {
         var (project, _, ops, view) = await CreateProject();
@@ -1999,6 +1960,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task ASecondProjectWriterCannotOpenTheProjectLock()
     {
         var (project, _, ops, _) = await CreateProject();
@@ -2026,6 +1988,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CreateAndInspectAnEmptyProject()
     {
         var project = Path.Combine(_root.FullName, "Empty.deifinu");
@@ -2039,6 +2002,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CheckReportsDamagedRawScreen()
     {
         var (project, _, _, _) = await CreateProject();
@@ -2071,6 +2035,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("missing")]
     [InlineData("hash")]
     [InlineData("cycle")]
@@ -2122,6 +2087,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CreatePreservesNativeFaceplateEventsAndSchemaAcrossEdits()
     {
         var (bundle, screen, companion, fixture) = await CreateNativeFaceplateBundle();
@@ -2164,6 +2130,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CreateRejectsAnUnsupportedBundleVersion()
     {
         var bundle = CreateFixtureBundle();
@@ -2180,6 +2147,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CreateKeepsReferencedFilesOutsideTheProducersUsualDirectories()
     {
         var bundle = CreateFixtureBundle();
@@ -2242,6 +2210,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Theory]
+    [Trait("CliContract", "Process")]
     [InlineData("missing/inventory.json")]
     [InlineData("../inventory.json")]
     [InlineData(".editor/inventory.json")]
@@ -2268,6 +2237,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
     }
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task UnlistedTagFileCannotSupplyATagToTheEditor()
     {
         var bound = Source.Replace(
@@ -2512,23 +2482,19 @@ public sealed partial class CliEditorProjectTests : IDisposable
         );
     }
 
-    private async Task<JsonDocument> Run(
+    private static async Task<JsonDocument> Run(
         int expectedExitCode,
         string command,
         params string[] arguments
     )
     {
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        var cli = new CliApp(() => throw new InvalidOperationException(), _workers, output, error);
-        var exitCode = await cli.RunAsync(arguments);
+        var (exitCode, output, error) = await CliProcess.RunAsync(arguments);
         Assert.True(
             exitCode == expectedExitCode,
             $"Unexpected exit code {exitCode}: {output} {error}"
         );
-        Assert.Empty(error.ToString());
-        Assert.Equal(0, _workers.Starts);
-        var report = JsonDocument.Parse(output.ToString());
+        Assert.Empty(error);
+        var report = JsonDocument.Parse(output);
         Assert.Equal("1.0", report.RootElement.GetProperty("contract").GetString());
         Assert.Equal(command, report.RootElement.GetProperty("command").GetString());
         return report;
@@ -2542,7 +2508,6 @@ public sealed partial class CliEditorProjectTests : IDisposable
 
     public void Dispose()
     {
-        _workers.Dispose();
         _root.Delete(recursive: true);
     }
 }

@@ -1,10 +1,8 @@
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
-using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Core.Faceplates;
-using Deifinu.Core.Hosting;
 using Deifinu.Core.Rdf;
 using Deifinu.Core.Vci;
 using Deifinu.Rdf;
@@ -17,37 +15,37 @@ public sealed class NativeRdfFaceplateCaptureTests : IDisposable
     private readonly string _root = Directory.CreateTempSubdirectory("deifinu-faceplate-stage-").FullName;
 
     [Fact]
+    [Trait("CliContract", "Process")]
     public async Task CliReportsWarningsDuringInspectionRegistrationAndListing()
     {
         const string token = "Gauge_V_1_0";
         var saved = await CreateMixedCapture(token);
         var registry = Path.Combine(_root, "registry");
-        using var workers = new ScriptedWorkerFactory(FakeWorkerBehavior.Real);
-        using var output = new StringWriter();
-        using var error = new StringWriter();
-        var app = new CliApp(
-            () => new(), workers, output, error,
-            workspaces: new TemporaryWorkspaceStore(Path.Combine(_root, "temp"))
-        );
-        Assert.Equal(1, await app.RunAsync(["faceplates", "inspect", registry, saved]));
-        Assert.Contains("faceplate_18.rdf", error.ToString());
-        Assert.Contains("rdf-tag-quality", error.ToString());
+        var rejected = await CliProcess.RunAsync("faceplates", "inspect", registry, saved);
+        Assert.Equal(1, rejected.ExitCode);
+        Assert.Contains("faceplate_18.rdf", rejected.Error);
+        Assert.Contains("rdf-tag-quality", rejected.Error);
         Assert.False(Directory.Exists(registry));
-        output.GetStringBuilder().Clear();
-        error.GetStringBuilder().Clear();
-        Assert.Equal(0, await app.RunAsync(["faceplates", "inspect", registry, saved, "--type", token, "--json"]));
-        using var inspection = JsonDocument.Parse(output.ToString());
+
+        var inspected = await CliProcess.RunAsync(
+            "faceplates", "inspect", registry, saved, "--type", token, "--json"
+        );
+        Assert.Equal(0, inspected.ExitCode);
+        using var inspection = JsonDocument.Parse(inspected.Output);
         var review = inspection.RootElement.GetProperty("review");
         Assert.Equal(2, review.GetProperty("diagnostics").GetArrayLength());
-        Assert.Equal("", error.ToString());
-        Assert.Equal(0, await app.RunAsync([
+        Assert.Equal("", inspected.Error);
+
+        var registered = await CliProcess.RunAsync(
             "faceplates", "register", registry, saved,
-            "--review", review.GetProperty("token").GetString()!, "--type", token,
-        ]));
-        Assert.Contains("rdf-bidirectional-write", error.ToString());
-        output.GetStringBuilder().Clear();
-        Assert.Equal(0, await app.RunAsync(["faceplates", "list", registry, "--json"]));
-        using var listing = JsonDocument.Parse(output.ToString());
+            "--review", review.GetProperty("token").GetString()!, "--type", token
+        );
+        Assert.Equal(0, registered.ExitCode);
+        Assert.Contains("rdf-bidirectional-write", registered.Error);
+
+        var listed = await CliProcess.RunAsync("faceplates", "list", registry, "--json");
+        Assert.Equal(0, listed.ExitCode);
+        using var listing = JsonDocument.Parse(listed.Output);
         var entry = Assert.Single(listing.RootElement.GetProperty("entries").EnumerateArray());
         Assert.Equal(2, entry.GetProperty("warnings").GetArrayLength());
     }

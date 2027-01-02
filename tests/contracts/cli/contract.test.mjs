@@ -3,11 +3,37 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { assertDistinct, compare, decode, normalizeManifest, offline, selectCases } from "./contract.mjs";
 import commands from "./commands.json" with { type: "json" };
+import inventory from "./command-inventory.json" with { type: "json" };
 
-test("the ledger describes every managed command and declares five timed workflows", () => {
-  const parser = readFileSync(new URL("../../../src/Deifinu.Cli/CliParser.cs", import.meta.url), "utf8");
-  const kinds = parser.match(/enum CliCommandKind\s*\{([^}]+)\}/)[1].split(",").map(s => s.trim()).filter(Boolean);
-  assert.deepEqual(new Set(commands.map(c => c.kind)), new Set(kinds));
+// Review the expected cases independently of the executable ledger. Several
+// kinds have multiple contracts, including render cases in different hosts.
+const required = Object.entries(inventory).flatMap(([environment, group]) =>
+  Object.entries(group).flatMap(([kind, ids]) => ids.map(id => ({ id, kind, environment }))));
+
+function checkInventory(rows) {
+  const byId = (a, b) => a.id.localeCompare(b.id);
+  const cases = rows.map(({ id, kind, environment }) => ({ id, kind, environment }));
+  assert.deepEqual(cases.sort(byId), required.toSorted(byId));
+}
+
+function checkManagedParser() {
+  const path = new URL("../../../src/Deifinu.Cli/CliParser.cs", import.meta.url);
+  let parser;
+  try {
+    parser = readFileSync(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return;
+    throw error;
+  }
+  const body = parser.match(/enum CliCommandKind\s*\{([^}]+)\}/);
+  assert.ok(body, "Expected CliCommandKind in the managed reference parser");
+  const kinds = body[1].split(",").map(s => s.trim()).filter(Boolean);
+  assert.deepEqual(kinds.sort(), [...new Set(required.map(c => c.kind))].sort());
+}
+
+test("the ledger covers the reviewed command inventory and declares five timed workflows", () => {
+  checkInventory(commands);
+  checkManagedParser();
   assert.equal(new Set(commands.map(c => c.id)).size, commands.length);
   for (const c of commands) {
     assert.match(c.id, /^[a-z0-9-]+$/);
@@ -17,6 +43,17 @@ test("the ledger describes every managed command and declares five timed workflo
   }
   assert.deepEqual(offline.filter(c => c.bench).map(c => c.id).sort(),
     ["project-apply", "project-apply-dry-run", "project-check", "project-inspect", "vci-bundle"]);
+});
+
+test("the inventory catches missing, duplicate and reclassified cases without managed sources", () => {
+  checkInventory(commands);
+  const missingAlias = commands.filter(c => c.id !== "help-short");
+  assert.throws(() => checkInventory(missingAlias), assert.AssertionError);
+  assert.throws(() => checkInventory([...commands, commands[0]]), assert.AssertionError);
+  const unsafe = commands.map(c => c.id === "worker-ping" ? { ...c, environment: "offline" } : c);
+  assert.throws(() => checkInventory(unsafe), assert.AssertionError);
+  const relabeled = commands.map(c => c.id === "help-word" ? { ...c, kind: "Invalid" } : c);
+  assert.throws(() => checkInventory(relabeled), assert.AssertionError);
 });
 
 test("integration cases cannot be run by the offline runner", () => {

@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text.Json;
 using Deifinu.App.Bridge;
-using Deifinu.Cli;
 using Deifinu.Contracts.Protocol;
 using Deifinu.Contracts.Worker;
 using Deifinu.Core.Editor;
@@ -58,6 +57,30 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
             Height: 600
         """;
     private readonly DirectoryInfo _root = Directory.CreateTempSubdirectory("deifinu-direct-approval-");
+
+    [Fact]
+    public void DesktopVerifierRejectsMalformedPreflightAndRecognizesMatchingReadback()
+    {
+        var screen = new { source = Original, sourceStem = "Home" };
+        using var preflight = Verify(new
+        {
+            expectedOnly = true,
+            expected = new { screen.source, screen.sourceStem, eventModule = "export function Load( {" },
+        });
+        Assert.False(preflight.RootElement.GetProperty("equal").GetBoolean());
+        Assert.Contains(
+            preflight.RootElement.GetProperty("differences").EnumerateArray(),
+            difference => difference.GetProperty("code").GetString() == "expected_verification_unavailable"
+        );
+
+        using var readback = Verify(new { expected = screen, actual = screen });
+        Assert.Equal("Home", readback.RootElement.GetProperty("screen").GetString());
+        Assert.True(readback.RootElement.GetProperty("equal").GetBoolean());
+        Assert.Empty(readback.RootElement.GetProperty("differences").EnumerateArray());
+
+        static JsonDocument Verify(object input) =>
+            JsonDocument.Parse(DesktopScreenVerifier.VerifyScreen(JsonSerializer.Serialize(input)));
+    }
 
     [Theory]
     [InlineData(false, null)]
@@ -340,7 +363,7 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                         {
                             "preflight unavailable" => null,
                             "preflight ready only" => "ready",
-                            _ => EditorScriptHost.VerifyScreen(request),
+                            _ => DesktopScreenVerifier.VerifyScreen(request),
                         });
                     }
                     if (failure == "changed staged item") File.AppendAllText(secondFile!, "\n# changed after preflight");
@@ -363,7 +386,7 @@ public sealed class EditorDirectImportBridgeTests(ITestOutputHelper log) : IDisp
                         "missing screen" => """{"equal":true,"differences":[]}""",
                         "duplicate verdict" => """{"screen":"Home","equal":false,"equal":true,"differences":[]}""",
                         "unsupported shape" => """{"screen":"Home","equal":true,"differences":[],"unsupported":true}""",
-                        _ => EditorScriptHost.VerifyScreen(request),
+                        _ => DesktopScreenVerifier.VerifyScreen(request),
                     });
                 }
             )
