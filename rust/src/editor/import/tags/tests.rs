@@ -53,6 +53,50 @@ fn review(local: Files<'_>, before: Files<'_>, fresh: Files<'_>) -> Result<Vec<A
 }
 
 #[test]
+fn fresh_plain_colon_immediately_before_the_flow_end_is_part_of_the_key() -> Result<()> {
+    let flow = |row: &str| {
+        format!(
+            "#Version: 2.0\nTagTables:\n  Probe:\n    ObjectType: TagTable\n    SimpleTags:\n      Keep: {{{row}}}\n"
+        )
+    };
+    let row = "ObjectType: HmiSimpleTag, DataType: DInt, InitialValue: 17";
+    let before = flow(row);
+    let local = flow(&row.replace("17", "23"));
+    for (field, code) in [
+        ("Connection:", "target_tag_changed"),
+        ("Connection: ", "asset_replace_required"),
+        ("Connection: ''", "asset_replace_required"),
+        ("'Connection':", "asset_replace_required"),
+        ("'Connection:': ''", "target_tag_changed"),
+    ] {
+        let fresh = flow(&format!("{row}, {field}"));
+        let rows = review(&[(PROBE, &local)], &[(PROBE, &before)], &[(PROBE, &fresh)])?;
+        assert_eq!(rows[0].diagnostics[0].code, code, "{field}");
+    }
+    Ok(())
+}
+
+#[test]
+fn empty_flow_value_before_comma_has_the_same_stamp_as_an_explicit_empty_string() -> Result<()> {
+    let emit = |key: &str| {
+        let text = format!("SimpleTags: {{Keep: {{{key}, DataType: DInt}}}}\n");
+        super::payload::payload(text.as_bytes(), "Probe", &["Keep"])
+    };
+    assert_eq!(emit("Connection:")?, emit("Connection: \"\"")?);
+    Ok(())
+}
+
+#[test]
+fn quoted_brace_does_not_change_handling_of_unrelated_anchored_rows() -> Result<()> {
+    let text = "SimpleTags:\n  Keep: {ObjectType: HmiSimpleTag, Comment: ':}'}\n  Other: &unused {ObjectType: HmiSimpleTag, DataType: Bool}\n";
+    let bytes = super::payload::payload(text.as_bytes(), "Probe", &["Keep"])?;
+    let emitted = String::from_utf8(bytes)?;
+    assert!(emitted.contains("Comment: ':}'"));
+    assert!(!emitted.contains("Other"));
+    Ok(())
+}
+
+#[test]
 fn stamps_only_edited_rows_and_preserves_a_fresh_change_to_an_omitted_tag() -> Result<()> {
     let local = TABLE.replace("17", "23");
     let fresh = TABLE.replace("True", "False");

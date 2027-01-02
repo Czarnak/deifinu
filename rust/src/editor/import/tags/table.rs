@@ -29,7 +29,7 @@ impl Table {
         // Compare SIMATIC scalar spellings, not the viewer's interpreted
         // booleans and numbers. Quoting alone does not change a value.
         let text = crate::vci::decode_text(file.bytes).context("Invalid tag table encoding.")?;
-        let mut root = crate::edits::yaml_failsafe(&text)?;
+        let mut root = super::payload::document(&text, None)?;
         if let Some(tables) = root.get("TagTables") {
             let name = file.name();
             ensure!(

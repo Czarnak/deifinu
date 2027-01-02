@@ -25,8 +25,8 @@ pub(super) fn payload(bytes: &[u8], table: &str, changed: &[&str]) -> Result<Vec
     if changed.is_empty() {
         out.push_str(" {}");
     } else {
-        let document = edits::yaml_failsafe(&text)?;
         let tree = edits::syntax(&text, tree_sitter_yaml::LANGUAGE.into())?;
+        let document = document(&text, Some(&tree))?;
         let mut rows = Mapping::new(&document, tree.root_node())?;
         if document.get("TagTables").is_some() {
             rows = rows.child("TagTables")?.child(table)?;
@@ -56,6 +56,79 @@ pub(super) fn payload(bytes: &[u8], table: &str, changed: &[&str]) -> Result<Vec
     }
     out.push_str("\r\n...\r\n");
     Ok(out.into_bytes())
+}
+
+// YamlDotNet reads the colon in "{Connection:}" as part of the plain
+// key, unlike "{Connection: }" or "{Connection:, DataType: DInt}".
+// Apply this distinction to both change detection and the reviewed stamp.
+pub(super) fn document(text: &str, tree: Option<&tree_sitter::Tree>) -> Result<Value> {
+    let mut value = edits::yaml_failsafe(text)?;
+    if text.contains(":}") {
+        let parsed;
+        let tree = match tree {
+            Some(tree) => tree,
+            None => {
+                parsed = edits::syntax(text, tree_sitter_yaml::LANGUAGE.into())?;
+                &parsed
+            }
+        };
+        restore_keys(text, tree.root_node(), &mut value)?;
+    }
+    Ok(value)
+}
+
+fn restore_keys(text: &str, node: Node<'_>, value: &mut Value) -> Result<()> {
+    if !(value.is_object() || value.is_array()) || !text[node.byte_range()].contains(":}") {
+        return Ok(());
+    }
+    // Reading omitted tags must not impose the emitter's restrictions on
+    // anchors. The bounded SD parser has already rejected aliases.
+    let mut node = node;
+    while matches!(
+        node.kind(),
+        "stream" | "document" | "block_node" | "flow_node" | "block_sequence_item"
+    ) {
+        node = edits::yaml_children(node)
+            .find(|child| !matches!(child.kind(), "anchor" | "tag"))
+            .context("Missing tag collection.")?;
+    }
+    let children = edits::yaml_children(node).collect::<Vec<_>>();
+    if let Some(items) = value.as_array_mut() {
+        ensure!(
+            items.len() == children.len(),
+            "Unsupported tag sequence layout."
+        );
+        for (item, child) in items.iter_mut().zip(children) {
+            restore_keys(text, child, item)?;
+        }
+    } else if let Some(fields) = value.as_object_mut() {
+        ensure!(
+            fields.len() == children.len(),
+            "Unsupported tag mapping layout."
+        );
+        let mut trailing = None;
+        for ((key, field), pair) in fields.iter_mut().zip(children) {
+            if node.kind() == "flow_mapping"
+                && field == ""
+                && text[pair.start_byte()..]
+                    .strip_prefix(key.as_str())
+                    .is_some_and(|tail| tail.starts_with(":}"))
+            {
+                trailing = Some(key.clone());
+            } else if let Some(child) = pair.child_by_field_name("value") {
+                restore_keys(text, child, field)?;
+            }
+        }
+        // Only the final field can immediately precede the closing brace.
+        if let Some(key) = trailing {
+            let empty = fields.shift_remove(&key).context("Missing tag field.")?;
+            ensure!(
+                fields.insert(format!("{key}:"), empty).is_none(),
+                "Duplicate tag field."
+            );
+        }
+    }
+    Ok(())
 }
 
 // Pair the retained scalar values with their original presentation styles.
@@ -166,19 +239,7 @@ fn emit(
         let style = pair
             .child_by_field_name("key")
             .and_then(|key| text.as_bytes().get(key.start_byte()).copied());
-        // In a flow map YamlDotNet reads an unseparated trailing colon as
-        // part of the plain key. The SD reader instead supplies an empty value
-        // for the shorter key. Retain the source distinction in the stamp.
-        if flow
-            && v == ""
-            && text[pair.start_byte()..]
-                .strip_prefix(key)
-                .is_some_and(|tail| tail.starts_with(":}") || tail.starts_with(":,"))
-        {
-            scalar(out, &format!("{key}:"), None, flow, indent);
-        } else {
-            scalar(out, key, style, flow, indent);
-        }
+        scalar(out, key, style, flow, indent);
         out.push(':');
         emit(
             out,
