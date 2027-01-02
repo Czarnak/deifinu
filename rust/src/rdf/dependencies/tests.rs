@@ -172,17 +172,24 @@ fn navigation_gap_does_not_discard_unrelated_captured_definitions() -> anyhow::R
 
 #[test]
 fn capture_keeps_first_encounter_order_but_fingerprints_use_sorted_scope() {
+    check_dependency_order("Z", "A");
+    // The UTF-16 surrogate pair sorts before the private-use character,
+    // even though their UTF-8 bytes would sort in the opposite order.
+    check_dependency_order("\u{e000}", "\u{1f600}");
+}
+
+fn check_dependency_order(later: &str, earlier: &str) {
     let mut doc = Document {
         manifest: json!({"contents":{"faceplates":[
             {"containedType":"Root","path":"r","contentHash":"r",
                 "children":[{"containedType":"Parent","itemId":"1"}]},
             {"containedType":"Parent","path":"p","contentHash":"p","children":[
-                {"containedType":"Z","itemId":"1"},
-                {"containedType":"A","itemId":"2"},
-                {"containedType":"Z","itemId":"3"}
+                {"containedType":later,"itemId":"1"},
+                {"containedType":earlier,"itemId":"2"},
+                {"containedType":later,"itemId":"3"}
             ]},
-            {"containedType":"A","path":"a","contentHash":"a"},
-            {"containedType":"Z","path":"z","contentHash":"z"}
+            {"containedType":earlier,"path":"a","contentHash":"a"},
+            {"containedType":later,"path":"z","contentHash":"z"}
         ]}}),
         ..Document::default()
     };
@@ -194,10 +201,10 @@ fn capture_keeps_first_encounter_order_but_fingerprints_use_sorted_scope() {
     assert!(capture.gaps.is_empty());
     let items = array(&capture.records[1]["dependencies"]);
     assert_eq!(items.len(), 2);
-    assert_eq!(items[0]["reference"]["name"], "Z");
-    assert_eq!(items[1]["reference"]["name"], "A");
+    assert_eq!(items[0]["reference"]["name"], later);
+    assert_eq!(items[1]["reference"]["name"], earlier);
 
-    // FaceplateDependencyCatalog hashes A before Z even when evidence lists Z first.
+    // FaceplateDependencyCatalog sorts the fingerprint scope independently.
     let child = |name: &str, item: &Value| {
         json!({
             "Reference":{"Kind":3,"Name":name,"ObjectId":null,"ElementId":null},
@@ -206,7 +213,7 @@ fn capture_keeps_first_encounter_order_but_fingerprints_use_sorted_scope() {
     };
     let bytes = crate::wire::bytes(&json!({
         "FingerprintVersion":1,"ContentHash":"p",
-        "scope":[child("A", &items[1]), child("Z", &items[0])]
+        "scope":[child(earlier, &items[1]), child(later, &items[0])]
     }))
     .unwrap();
     assert_eq!(

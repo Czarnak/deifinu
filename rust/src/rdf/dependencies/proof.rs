@@ -5,13 +5,34 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, Deserialize, Serialize, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Reference {
     pub kind: u8,
     pub name: Option<String>,
     pub object_id: Option<i32>,
     pub element_id: Option<i32>,
+}
+
+// FaceplateDependencyCatalog orders the nested fingerprint using
+// StringComparer.Ordinal, which compares UTF-16 code units.
+impl Ord for Reference {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.kind
+            .cmp(&other.kind)
+            .then_with(|| match (&self.name, &other.name) {
+                (Some(a), Some(b)) => a.encode_utf16().cmp(b.encode_utf16()),
+                _ => self.name.cmp(&other.name),
+            })
+            .then_with(|| self.object_id.cmp(&other.object_id))
+            .then_with(|| self.element_id.cmp(&other.element_id))
+    }
+}
+
+impl PartialOrd for Reference {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
 }
 
 impl Reference {
