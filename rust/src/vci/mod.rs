@@ -1,0 +1,581 @@
+//! Offline SIMATIC SD input. Keep the original bytes next to the parsed documents.
+//! The catalog and exported projections are always derived from that same snapshot.
+mod bundle;
+mod catalog;
+mod publish;
+mod readiness;
+mod resources;
+#[cfg(test)]
+mod tests;
+
+use crate::projection;
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+pub use bundle::{Bundle, Registry, Resolution};
+pub(crate) use publish::move_directory;
+pub use publish::validate_path;
+
+const MIB: usize = 1024 * 1024;
+const MAX_FILES: usize = 8192;
+const LANGUAGE: &str = ".vci/workspace.vci.config";
+const SCREEN: &str = ".screen.hmi.yml";
+const COMPANIONS: [(&str, &str, Option<&str>); 4] = [
+    (
+        "TextLibrary",
+        ".screen.textlibrary.hmi.yml",
+        Some("TextLibraries"),
+    ),
+    (
+        "FontLibrary",
+        ".screen.fontlibrary.hmi.yml",
+        Some("FontDescLibraries"),
+    ),
+    (
+        "VirtualEventModule",
+        ".screen.virtualeventmodule.hmi.js",
+        None,
+    ),
+    (
+        "VirtualTriggerModule",
+        ".screen.virtualtriggermodule.hmi.js",
+        None,
+    ),
+];
+
+#[derive(Serialize, Clone)]
+struct Diagnostic {
+    code: &'static str,
+    path: String,
+    message: String,
+}
+
+impl Diagnostic {
+    fn new(code: &'static str, path: &str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            path: path.into(),
+            message: message.into(),
+        }
+    }
+}
+
+struct Source {
+    bytes: Vec<u8>,
+    document: Value,
+}
+
+struct Package {
+    device: Option<String>,
+    scope: String,
+    companions: [Option<String>; 4],
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Inventory {
+    devices: usize,
+    screens: usize,
+    text_libraries: usize,
+    font_libraries: usize,
+    event_modules: usize,
+    trigger_modules: usize,
+    tag_tables: usize,
+    global_scripts: usize,
+}
+
+#[derive(Default)]
+pub struct Workspace {
+    from_folder: bool,
+    live_saved: Option<Box<crate::rdf::Saved>>,
+    root: PathBuf,
+    sources: BTreeMap<String, Source>,
+    // Retain original case for display and export, matching Windows paths on every OS.
+    paths: HashMap<String, String>,
+    devices: HashSet<String>,
+    packages: BTreeMap<String, Package>,
+    tags: Vec<String>,
+    scripts: Vec<(String, Option<String>)>,
+    screens: BTreeMap<String, catalog::Screen>,
+    language: Option<String>,
+    diagnostics: Vec<Diagnostic>,
+    inventory: Inventory,
+}
+
+impl Workspace {
+    pub fn read(path: &Path) -> Result<Self> {
+        let root = path
+            .canonicalize()
+            .context("Cannot open the VCI workspace.")?;
+        let files = source_paths(&root)?;
+        let mut ws = Self {
+            root: root.clone(),
+            from_folder: true,
+            ..Self::default()
+        };
+        ws.index(files, |path, remaining| {
+            read_file(&root.join(path), remaining)
+        })?;
+        Ok(ws)
+    }
+
+    /// Only folder exports can be re-read during a handoff. Never
+    /// enumerate the TIA project directory of an in-memory capture.
+    pub fn from_folder(&self) -> bool {
+        self.from_folder
+    }
+
+    /// Consume the exact bytes verified against a worker manifest. The live
+    /// project directory remains off limits as a bundle destination.
+    #[cfg(test)]
+    pub(crate) fn from_capture(
+        root: PathBuf,
+        mut files: BTreeMap<String, Vec<u8>>,
+    ) -> Result<Self> {
+        let mut ws = Self {
+            root,
+            ..Self::default()
+        };
+        let names = files
+            .keys()
+            .filter(|p| is_source(&p.to_lowercase()))
+            .cloned()
+            .collect();
+        ws.index(names, |path, _| {
+            files.remove(path).context("Missing verified source")
+        })?;
+        Ok(ws)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn match_live_saved(
+        &mut self,
+        saved: crate::rdf::Saved,
+        station: &str,
+        software: &str,
+    ) -> Result<Value> {
+        ensure!(
+            !self.from_folder
+                && self.live_saved.is_none()
+                && !station.trim().is_empty()
+                && !software.trim().is_empty(),
+            "Expected a fresh live device capture."
+        );
+        let pc = format!("{station}/{software}");
+        let mut names = HashSet::new();
+        for path in self.screens.keys() {
+            let device = self.device_for_saved(path)?;
+            ensure!(
+                device == station || device == pc,
+                "The captured HMI device changed."
+            );
+            names.insert(
+                screen_root(&self.sources[path].document)
+                    .context("Invalid screen.")?
+                    .0,
+            );
+        }
+        saved.corroborate(&self.root, software, &names)?;
+        let report = saved.live_report();
+        self.live_saved = Some(Box::new(saved));
+        Ok(report)
+    }
+
+    /// Check the exact file set in the editor, including unsaved edits and
+    /// deletions. The project supplies its own version-checked byte reader.
+    pub(crate) fn project_inventory<'a>(
+        paths: impl Iterator<Item = &'a str>,
+        read: impl Fn(&str) -> Result<Vec<u8>>,
+    ) -> Result<Value> {
+        let mut files = Vec::new();
+        for path in paths.filter(|path| is_source(&path.to_lowercase())) {
+            validate_path(path)?;
+            files.push(path.to_owned());
+            ensure!(
+                files.len() <= MAX_FILES,
+                "SIMATIC SD workspace exceeds the 8192 file limit."
+            );
+        }
+        let mut ws = Self::default();
+        ws.index(files, |path, _| read(path))?;
+        Ok(ws.inventory())
+    }
+
+    fn index(
+        &mut self,
+        files: Vec<String>,
+        mut read: impl FnMut(&str, usize) -> Result<Vec<u8>>,
+    ) -> Result<()> {
+        let mut remaining = 64 * MIB;
+        let mut events = 2_000_000;
+        for path in files {
+            let key = path.to_lowercase();
+            if self.paths.contains_key(&key) {
+                self.diagnostics.push(Diagnostic::new(
+                    "duplicate-path",
+                    &path,
+                    "A SIMATIC SD path differs from another path only by case.",
+                ));
+                continue;
+            }
+            let bytes = read(&path, remaining).with_context(|| format!("Cannot read '{path}'."))?;
+            ensure!(
+                bytes.len() <= (32 * MIB).min(remaining),
+                "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
+            );
+            remaining -= bytes.len();
+            if key == LANGUAGE {
+                self.language = workspace_language(&bytes);
+                if self.language.is_none() {
+                    self.diagnostics.push(Diagnostic::new(
+                        "invalid-workspace-config",
+                        &path,
+                        "Expected a WorkspaceLanguage value.",
+                    ));
+                }
+            }
+            let document = parse_source(&path, &key, &bytes, &mut events, &mut self.diagnostics)?;
+            self.paths.insert(key, path.clone());
+            self.sources.insert(path, Source { bytes, document });
+        }
+        self.index_packages();
+        self.screens = catalog::resolve(self);
+        Ok(())
+    }
+
+    pub fn inventory(&self) -> Value {
+        json!({"language": self.language, "inventory": self.inventory, "diagnostics": self.diagnostics})
+    }
+
+    pub fn catalog(&self) -> Value {
+        json!({"screens": self.screens.values().collect::<Vec<_>>(), "diagnostics": self.diagnostics,
+                "liveTarget": null})
+    }
+
+    fn index_packages(&mut self) {
+        let mut inventory = Inventory::default();
+        for (path, source) in &self.sources {
+            let key = path.to_lowercase();
+            let section = if let Some(stem) = key.strip_suffix(SCREEN) {
+                let companions = COMPANIONS
+                    .map(|(_, suffix, _)| self.paths.get(&format!("{stem}{suffix}")).cloned());
+                inventory.text_libraries += usize::from(companions[0].is_some());
+                inventory.font_libraries += usize::from(companions[1].is_some());
+                inventory.event_modules += usize::from(companions[2].is_some());
+                inventory.trigger_modules += usize::from(companions[3].is_some());
+                if let Some((_, root)) = screen_root(&source.document) {
+                    check_companions(
+                        path,
+                        root,
+                        &companions,
+                        &self.sources,
+                        &mut self.diagnostics,
+                    );
+                } else if !source.document.is_null() {
+                    self.diagnostics.push(Diagnostic::new(
+                        "invalid-document",
+                        path,
+                        "Expected a single screen under Screens.",
+                    ));
+                }
+                let device = device_path(path, "Screens");
+                let scope = match &device {
+                    Some(name) if key.split('/').filter(|part| *part == "screens").count() == 1 => {
+                        format!("device:{}", name.to_lowercase())
+                    }
+                    _ => format!("folder:{}", parent(&key)),
+                };
+                self.packages.insert(
+                    path.clone(),
+                    Package {
+                        device,
+                        scope,
+                        companions,
+                    },
+                );
+                "Screens"
+            } else if let Some(stem) = COMPANIONS
+                .iter()
+                .find_map(|(_, suffix, _)| key.strip_suffix(suffix))
+            {
+                if !self.paths.contains_key(&format!("{stem}{SCREEN}")) {
+                    self.diagnostics.push(Diagnostic::new(
+                        "orphan-companion",
+                        path,
+                        "Screen package is missing its main YAML.",
+                    ));
+                }
+                continue;
+            } else if let Some(tables) = source.document["TagTables"].as_object() {
+                inventory.tag_tables += tables.len();
+                self.tags.push(path.clone());
+                "HMI tags"
+            } else if source.document["ScriptModules"].is_object() {
+                let companion = key
+                    .strip_suffix(".hmi.yml")
+                    .and_then(|stem| self.paths.get(&format!("{stem}.hmi.js")))
+                    .cloned();
+                if companion.is_none() {
+                    self.diagnostics.push(Diagnostic::new(
+                        "missing-companion",
+                        path,
+                        "Missing the global script JavaScript file.",
+                    ));
+                }
+                self.scripts.push((path.clone(), companion));
+                "Scripts"
+            } else {
+                if let Some(stem) = key.strip_suffix(".hmi.js")
+                    && !self.paths.contains_key(&format!("{stem}.hmi.yml"))
+                {
+                    self.diagnostics.push(Diagnostic::new(
+                        "orphan-companion",
+                        path,
+                        "Global script package is missing its metadata YAML.",
+                    ));
+                }
+                continue;
+            };
+            if let Some(device) = device_path(&key, section) {
+                self.devices.insert(device);
+            }
+        }
+        if !self.paths.keys().any(|key| simatic_sd(key)) {
+            self.diagnostics.push(Diagnostic::new(
+                "no-simatic-sd-files",
+                ".",
+                "No SIMATIC SD files were found in the folder.",
+            ));
+        }
+        inventory.devices = self.devices.len();
+        inventory.screens = self.packages.len();
+        inventory.global_scripts = self.scripts.len();
+        self.inventory = inventory;
+    }
+}
+
+fn simatic_sd(key: &str) -> bool {
+    key.ends_with(".hmi.yml") || key.ends_with(".hmi.js")
+}
+
+fn is_source(key: &str) -> bool {
+    simatic_sd(key)
+        || key.ends_with(".libinfo")
+        || key.ends_with(".libint")
+        || key == LANGUAGE
+        || key == ".vci/workspace.vci.exportformats.config"
+}
+
+fn source_paths(root: &Path) -> Result<Vec<String>> {
+    let mut files = vec![];
+    let mut folders = vec![root.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            let kind = entry.file_type()?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if entry.metadata()?.file_attributes() & 0x400 != 0 {
+                    continue; // Also skip directory junctions.
+                }
+            }
+            if kind.is_dir() {
+                folders.push(entry.path());
+            } else if kind.is_file() {
+                let full = entry.path();
+                let path = full
+                    .strip_prefix(root)?
+                    .to_str()
+                    .context("Expected UTF-8 filenames.")?
+                    .replace(std::path::MAIN_SEPARATOR, "/");
+                let key = path.to_lowercase();
+                if is_source(&key) {
+                    validate_path(&path)?;
+                    files.push(path);
+                    ensure!(
+                        files.len() <= MAX_FILES,
+                        "SIMATIC SD workspace exceeds the 8192 file limit."
+                    );
+                }
+            }
+        }
+    }
+    files.sort_unstable();
+    Ok(files)
+}
+
+fn read_file(path: &Path, remaining: usize) -> Result<Vec<u8>> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
+    }
+    let mut file = options.open(path)?;
+    let len = file.metadata()?.len();
+    ensure!(
+        len <= (32 * MIB).min(remaining) as u64,
+        "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
+    );
+    let mut data = vec![0; len as usize];
+    file.read_exact(&mut data)?;
+    ensure!(
+        file.read(&mut [0])? == 0,
+        "A SIMATIC SD source grew during ingestion."
+    );
+    Ok(data)
+}
+
+fn workspace_language(bytes: &[u8]) -> Option<String> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    if text.chars().count() > 4096 {
+        return None;
+    }
+    let document = roxmltree::Document::parse(text).ok()?;
+    let root = document.root_element();
+    let code = root.text()?.trim();
+    (root.tag_name().name() == "WorkspaceLanguage" && !code.is_empty()).then(|| code.to_owned())
+}
+
+fn parse_source(
+    path: &str,
+    key: &str,
+    bytes: &[u8],
+    events: &mut usize,
+    diagnostics: &mut Vec<Diagnostic>,
+) -> Result<Value> {
+    let metadata = key.ends_with(".libinfo") || key.ends_with(".libint");
+    if !metadata && !key.ends_with(".hmi.yml") {
+        return Ok(Value::Null);
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        diagnostics.push(Diagnostic::new(
+            "invalid-yaml",
+            path,
+            "Could not decode the SIMATIC SD text.",
+        ));
+        return Ok(Value::Null);
+    };
+    let text = text.trim_start_matches('\u{feff}');
+    let version = text
+        .lines()
+        .map(str::trim)
+        .take_while(|line| line.is_empty() || line.starts_with('#'))
+        .filter_map(|line| line.strip_prefix("#Version:"))
+        .last()
+        .map(str::trim);
+    if !metadata && version != Some("2.0") {
+        diagnostics.push(Diagnostic::new(
+            "unsupported-format-version",
+            path,
+            "Expected the SIMATIC SD header #Version: 2.0.",
+        ));
+        return Ok(Value::Null);
+    }
+    match projection::parse(text, events) {
+        Ok(value) => Ok(value),
+        Err(error) if *events == 0 => Err(error),
+        Err(error) => {
+            let message = error.to_string();
+            let code = if message == "Expected one YAML mapping document." {
+                "invalid-document"
+            } else {
+                "invalid-yaml"
+            };
+            diagnostics.push(Diagnostic::new(code, path, message));
+            Ok(Value::Null)
+        }
+    }
+}
+
+fn screen_root(document: &Value) -> Option<(&str, &Value)> {
+    let entries = document["Screens"].as_object()?;
+    let (name, root) = entries.iter().next()?;
+    (entries.len() == 1 && !name.is_empty() && root.is_object()).then_some((name, root))
+}
+
+fn parent(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(p, _)| p)
+}
+
+fn device_path(path: &str, section: &str) -> Option<String> {
+    let mut parts = vec![];
+    for part in parent(path).split('/') {
+        if part.eq_ignore_ascii_case(section) {
+            return Some(if parts.is_empty() {
+                ".".into()
+            } else {
+                parts.join("/")
+            });
+        }
+        parts.push(part);
+    }
+    None
+}
+
+// Arrays have no property names but may contain companion references.
+fn visit<'a>(node: &'a Value, f: &mut impl FnMut(&'a str, &'a Value)) {
+    match node {
+        Value::Array(values) => {
+            for value in values {
+                f("", value);
+                visit(value, f);
+            }
+        }
+        Value::Object(entries) => {
+            for (key, value) in entries {
+                f(key, value);
+                visit(value, f);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn check_companions(
+    path: &str,
+    root: &Value,
+    companions: &[Option<String>; 4],
+    sources: &BTreeMap<String, Source>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut values = HashSet::new();
+    visit(root, &mut |_, value| {
+        if let Some(s) = value.as_str() {
+            values.insert(s);
+        }
+    });
+    for ((name, _, section), companion) in COMPANIONS.iter().zip(companions) {
+        let prefix = format!("{name}.");
+        let references = values.iter().filter_map(|s| s.strip_prefix(&prefix));
+        if let Some(file) = companion {
+            let document = &sources[file].document;
+            if let Some(section) = section
+                && !document.is_null()
+            {
+                let entries = &document[section][name]["Entries"];
+                let missing = references.filter(|id| entries.get(*id).is_none()).count();
+                if missing > 0 {
+                    diagnostics.push(Diagnostic::new(
+                        "missing-companion-entry",
+                        path,
+                        format!("{missing} referenced entries are missing from {name}."),
+                    ));
+                }
+            }
+        } else if references.count() > 0 || root["ScriptModules"].get(*name).is_some() {
+            diagnostics.push(Diagnostic::new(
+                "missing-companion",
+                path,
+                format!("Missing the {name} companion."),
+            ));
+        }
+    }
+}
