@@ -2,6 +2,7 @@
 //! The catalog and exported projections are always derived from that same snapshot.
 mod bundle;
 mod catalog;
+mod pairing;
 mod publish;
 mod readiness;
 mod resources;
@@ -12,19 +13,27 @@ use crate::projection;
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub use bundle::{Bundle, Registry, Resolution};
+pub(crate) use pairing::CompiledInputs;
 pub(crate) use publish::move_directory;
-pub use publish::validate_path;
+pub use publish::{BundleDestination, validate_path};
 
 const MIB: usize = 1024 * 1024;
 const MAX_FILES: usize = 8192;
 const LANGUAGE: &str = ".vci/workspace.vci.config";
 const SCREEN: &str = ".screen.hmi.yml";
+
+// .NET's StringComparer.Ordinal compares UTF-16 code units. UTF-8 byte order
+// differs for supplementary characters relative to the upper BMP.
+fn ordinal(a: &str, b: &str) -> std::cmp::Ordering {
+    a.encode_utf16().cmp(b.encode_utf16())
+}
 const COMPANIONS: [(&str, &str, Option<&str>); 4] = [
     (
         "TextLibrary",
@@ -92,6 +101,7 @@ struct Inventory {
 #[derive(Default)]
 pub struct Workspace {
     from_folder: bool,
+    requested_root: Option<PathBuf>,
     live_saved: Option<Box<crate::rdf::Saved>>,
     root: PathBuf,
     sources: BTreeMap<String, Source>,
@@ -116,6 +126,7 @@ impl Workspace {
         let mut ws = Self {
             root: root.clone(),
             from_folder: true,
+            requested_root: Some(std::path::absolute(path)?),
             ..Self::default()
         };
         ws.index(files, |path, remaining| {
@@ -223,7 +234,7 @@ impl Workspace {
                 ));
                 continue;
             }
-            let bytes = read(&path, remaining).with_context(|| format!("Cannot read '{path}'."))?;
+            let bytes = read(&path, remaining)?;
             ensure!(
                 bytes.len() <= (32 * MIB).min(remaining),
                 "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
@@ -253,13 +264,20 @@ impl Workspace {
     }
 
     pub fn catalog(&self) -> Value {
-        json!({"screens": self.screens.values().collect::<Vec<_>>(), "diagnostics": self.diagnostics,
+        let screens: Vec<_> = self
+            .ordered_screen_paths()
+            .iter()
+            .map(|path| &self.screens[path])
+            .collect();
+        json!({"screens": screens, "diagnostics": self.diagnostics,
                 "liveTarget": null})
     }
 
     fn index_packages(&mut self) {
         let mut inventory = Inventory::default();
-        for (path, source) in &self.sources {
+        let mut sources: Vec<_> = self.sources.iter().collect();
+        sources.sort_unstable_by(|(a, _), (b, _)| ordinal(a, b));
+        for (path, source) in sources {
             let key = path.to_lowercase();
             let section = if let Some(stem) = key.strip_suffix(SCREEN) {
                 let companions = COMPANIONS
@@ -406,7 +424,7 @@ fn source_paths(root: &Path) -> Result<Vec<String>> {
             }
         }
     }
-    files.sort_unstable();
+    files.sort_unstable_by(|a, b| ordinal(a, b));
     Ok(files)
 }
 
@@ -418,8 +436,32 @@ fn read_file(path: &Path, remaining: usize) -> Result<Vec<u8>> {
         use std::os::unix::fs::OpenOptionsExt;
         options.custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32);
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
     let mut file = options.open(path)?;
-    let len = file.metadata()?.len();
+    let metadata = file.metadata()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        ensure!(
+            metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0,
+            "The SIMATIC SD source was replaced by a link."
+        );
+    }
+    ensure!(
+        metadata.is_file(),
+        "Expected a regular SIMATIC SD source file."
+    );
+    let len = metadata.len();
     ensure!(
         len <= (32 * MIB).min(remaining) as u64,
         "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
@@ -428,19 +470,57 @@ fn read_file(path: &Path, remaining: usize) -> Result<Vec<u8>> {
     file.read_exact(&mut data)?;
     ensure!(
         file.read(&mut [0])? == 0,
-        "A SIMATIC SD source grew during ingestion."
+        "A SIMATIC SD source file grew during ingestion."
     );
     Ok(data)
 }
 
+/// Read text with the managed reader's Unicode byte-order marks. The caller
+/// keeps the original bytes for source retention or settings migration.
+pub fn decode_text(bytes: &[u8]) -> Option<Cow<'_, str>> {
+    match bytes {
+        [0xff, 0xfe, 0, 0, rest @ ..] | [0, 0, 0xfe, 0xff, rest @ ..] => {
+            let read = if bytes[0] == 0xff {
+                u32::from_le_bytes
+            } else {
+                u32::from_be_bytes
+            };
+            rest.chunks(4)
+                .map(|part| char::from_u32(read(part.try_into().ok()?)))
+                .collect::<Option<String>>()
+                .map(Cow::Owned)
+        }
+        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
+            let read = if bytes[0] == 0xff {
+                u16::from_le_bytes
+            } else {
+                u16::from_be_bytes
+            };
+            let units: Option<Vec<_>> = rest
+                .chunks(2)
+                .map(|part| part.try_into().ok().map(read))
+                .collect();
+            String::from_utf16(&units?).ok().map(Cow::Owned)
+        }
+        _ => std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
+            .ok()
+            .map(Cow::Borrowed),
+    }
+}
+
 fn workspace_language(bytes: &[u8]) -> Option<String> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    if text.chars().count() > 4096 {
+    let text = decode_text(bytes)?;
+    if text.encode_utf16().count() > 4096 {
         return None;
     }
-    let document = roxmltree::Document::parse(text).ok()?;
+    let document = roxmltree::Document::parse(&text).ok()?;
     let root = document.root_element();
-    let code = root.text()?.trim();
+    let value: String = root
+        .descendants()
+        .filter(|n| n.is_text())
+        .filter_map(|n| n.text())
+        .collect();
+    let code = value.trim();
     (root.tag_name().name() == "WorkspaceLanguage" && !code.is_empty()).then(|| code.to_owned())
 }
 
@@ -455,7 +535,7 @@ fn parse_source(
     if !metadata && !key.ends_with(".hmi.yml") {
         return Ok(Value::Null);
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    let Some(text) = decode_text(bytes) else {
         diagnostics.push(Diagnostic::new(
             "invalid-yaml",
             path,
@@ -463,9 +543,8 @@ fn parse_source(
         ));
         return Ok(Value::Null);
     };
-    let text = text.trim_start_matches('\u{feff}');
     let version = text
-        .lines()
+        .split(['\r', '\n'])
         .map(str::trim)
         .take_while(|line| line.is_empty() || line.starts_with('#'))
         .filter_map(|line| line.strip_prefix("#Version:"))
@@ -479,7 +558,7 @@ fn parse_source(
         ));
         return Ok(Value::Null);
     }
-    match projection::parse(text, events) {
+    match projection::parse(&text, events) {
         Ok(value) => Ok(value),
         Err(error) if *events == 0 => Err(error),
         Err(error) => {

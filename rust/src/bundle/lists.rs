@@ -77,7 +77,7 @@ impl Lists {
         Self { names, aliases }
     }
 
-    fn find(&self, reference: &Value) -> Option<&Value> {
+    fn find(&self, reference: &Value) -> Option<(&str, &Value)> {
         let mut exact = None;
         let key = if let Some(name) = reference.as_str() {
             let name = match name.split_at_checked("@Default.".len()) {
@@ -101,10 +101,13 @@ impl Lists {
             Some((None, id(reference)?))
         };
         match key.and_then(|key| self.aliases.get(&key)) {
-            Some(Some(name)) if exact.is_none_or(|(key, _)| name == key) => self.names.get(name),
-            None => exact.map(|(_, list)| list),
+            Some(Some(name)) if exact.is_none_or(|(key, _)| name == key) => {
+                self.names.get_key_value(name)
+            }
+            None => exact,
             _ => None,
         }
+        .map(|(name, list)| (name.as_str(), list))
     }
 }
 
@@ -207,9 +210,13 @@ fn select<'a>(list: &'a Value, input: &Value, graphic: bool) -> Option<&'a Value
 }
 
 impl ResourceLists {
-    pub(crate) fn contains(&self, reference: &Value, graphic: bool) -> bool {
+    pub(crate) fn definition(&self, reference: &Value, graphic: bool) -> Option<(&str, &Value)> {
         let lists = if graphic { &self.graphic } else { &self.text };
-        lists.find(reference).is_some()
+        lists.find(reference)
+    }
+
+    pub(crate) fn contains(&self, reference: &Value, graphic: bool) -> bool {
+        self.definition(reference, graphic).is_some()
     }
     pub fn resolve(
         &self,
@@ -218,8 +225,7 @@ impl ResourceLists {
         input: &Value,
         language: &str,
     ) -> Option<Value> {
-        let kind = if graphic { &self.graphic } else { &self.text };
-        let list = kind.find(reference)?;
+        let (_, list) = self.definition(reference, graphic)?;
         let entry = select(list, input, graphic)
             .or_else(|| list.get("default"))
             .or_else(|| {

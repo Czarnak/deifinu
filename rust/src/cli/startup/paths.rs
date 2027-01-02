@@ -10,6 +10,7 @@ pub(super) fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
 }
 
 use super::workspaces::paths::plain;
+use deifinu::vci::decode_text as decode;
 use std::fs;
 use std::io;
 use std::os::windows::fs::OpenOptionsExt;
@@ -126,36 +127,4 @@ fn read_handle(path: &Path) -> io::Result<fs::File> {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     Ok(file)
-}
-
-// The managed readers accept Unicode byte-order marks. Preference migration
-// uses decoded text solely for validation and copies the original bytes.
-fn decode(bytes: &[u8]) -> Option<String> {
-    match bytes {
-        [0xff, 0xfe, 0, 0, rest @ ..] | [0, 0, 0xfe, 0xff, rest @ ..] => {
-            let read = if bytes[0] == 0xff {
-                u32::from_le_bytes
-            } else {
-                u32::from_be_bytes
-            };
-            rest.chunks(4)
-                .map(|part| char::from_u32(read(part.try_into().ok()?)))
-                .collect()
-        }
-        [0xff, 0xfe, rest @ ..] | [0xfe, 0xff, rest @ ..] => {
-            let read = if bytes[0] == 0xff {
-                u16::from_le_bytes
-            } else {
-                u16::from_be_bytes
-            };
-            let units: Option<Vec<_>> = rest
-                .chunks(2)
-                .map(|part| part.try_into().ok().map(read))
-                .collect();
-            String::from_utf16(&units?).ok()
-        }
-        _ => std::str::from_utf8(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes))
-            .ok()
-            .map(str::to_owned),
-    }
 }

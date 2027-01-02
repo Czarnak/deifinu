@@ -233,6 +233,60 @@ TagTables:
   }
 }, 35_000);
 
+async function withSelectionFixture(test: (root: string, workspace: string) => Promise<void>) {
+  const screens = new URL("../../examples/render-demo.deifinu/source/DemoStation/DemoPanel/Screens/", import.meta.url);
+  const root = await mkdtemp(join(tmpdir(), "deifinu-selection-contract-"));
+  const workspace = join(root, "workspace");
+  try {
+    await cp(screens, join(workspace, dirname(screenPath)), { recursive: true });
+    await test(root, workspace);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
+it.skipIf(skipProducer)("keeps repeated screen selections and excludes only the requested dependency", async () => {
+  await withSelectionFixture(async (root, workspace) => {
+    const version = await productVersion();
+    const selected = ["--screen", screenPath, "--screen", "Dynamics", "--vci-only"];
+    // Overview contains a screen window pointing to Detail. Without the exclusion
+    // the producer must include that dependency after both explicit selections.
+    const folder = join(root, "included");
+    cli.run("vci", "bundle", workspace, folder, ...selected);
+    const files = fileSelection(folder, await bundleFiles(folder));
+    const included = await openProducedBundle(entriesFromFileList(files), version);
+    expect(included.screens.map(screen => screen.name)).toEqual(["Overview", "Dynamics", "Detail"]);
+    const detail = "source/Demo/Panel/Screens/Detail.screen.hmi.yml";
+    expect(included.manifest.contents.sources).toContain(detail);
+
+    const archive = join(root, "excluded.deifinu");
+    cli.run("vci", "bundle", workspace, archive, ...selected, "--exclude", "Detail", "--zip");
+    const excluded = await openProducedBundle(await archiveEntries(archive), version);
+    expect(excluded.screens.map(screen => screen.name)).toEqual(["Overview", "Dynamics"]);
+    expect(excluded.manifest.contents.sources).not.toContain(detail);
+    expect(excluded.entries.has(detail)).toBe(false);
+  });
+}, 35_000);
+
+it.skipIf(skipProducer)("rejects unresolved screen filters without publishing or leaving a stage", async () => {
+  await withSelectionFixture(async (root, workspace) => {
+    for (const zip of [false, true]) {
+      const output = join(root, zip ? "rejected.deifinu" : "rejected");
+      for (const filter of ["--screen", "--exclude"]) {
+        const result = cli.spawn([
+          "vci", "bundle", workspace, output, "--screen", screenPath, filter, "Missing",
+          "--vci-only", "--json", ...(zip ? ["--zip"] : []),
+        ]);
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain("A selected screen was not found in the workspace catalog.");
+        expect(JSON.parse(result.stdout)).toStrictEqual({ status: "failure", code: "bundle-failed", diagnostics: [] });
+        expect(await readdir(root)).toEqual(["workspace"]);
+      }
+    }
+  });
+}, 65_000);
+
 const compiledFixture = fileURLToPath(new URL("../../tests/fixtures/producer-rdf", import.meta.url));
 const savedPath = "project/IM/HMI/I/1/Saved";
 const imageLibrary = "graphics/imageLibrary_127.rdf";

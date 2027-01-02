@@ -15,12 +15,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use storage::{Budget, directory};
 
+#[derive(Clone)]
 pub struct Registry {
     root: PathBuf,
     index: Index,
-    entries: BTreeMap<String, Entry>,
+    entries: BTreeMap<String, Arc<Entry>>,
 }
 
 #[derive(PartialEq)]
@@ -30,7 +32,7 @@ struct Entry {
     missing: Vec<String>,
 }
 
-#[derive(Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Index {
     format_version: u32,
@@ -111,6 +113,14 @@ fn validate_hashes(hashes: &[String]) -> Result<()> {
 }
 
 impl Registry {
+    pub(crate) fn missing_graphics(&self, hash: &str) -> &[String] {
+        self.entries.get(hash).map_or(&[], |entry| &entry.missing)
+    }
+
+    pub(crate) fn evidence(&self) -> &[Value] {
+        &self.index.evidence
+    }
+
     pub fn open(root: &Path) -> Result<Self> {
         ensure!(
             !root.as_os_str().is_empty(),
@@ -191,7 +201,7 @@ impl Registry {
                 entry.metadata["contentHash"] == *hash,
                 "Faceplate registry content hash does not match its definition and graphics."
             );
-            entries.insert(hash.clone(), entry);
+            entries.insert(hash.clone(), Arc::new(entry));
         }
         let registry = Self {
             root,
@@ -314,18 +324,23 @@ impl Registry {
     pub fn add(&mut self, capture: &Path) -> Result<Value> {
         let (entries, diagnostics) = package::capture(capture)?;
         if entries.is_empty() {
-            return self.import(entries, diagnostics);
+            return self.import(entries, diagnostics, vec![]);
         }
         let _lock = storage::acquire(&self.root)?;
         let mut current = Self::open(&self.root)?;
         current.recover()?;
-        let result = current.import(entries, diagnostics)?;
+        let result = current.import(entries, diagnostics, vec![])?;
         *self = current;
         Ok(result)
     }
 
     // Only a private working copy changes until publication succeeds.
-    fn import(&mut self, entries: Vec<Entry>, diagnostics: Vec<Value>) -> Result<Value> {
+    fn import(
+        &mut self,
+        entries: Vec<Entry>,
+        diagnostics: Vec<Value>,
+        evidence: Vec<Value>,
+    ) -> Result<Value> {
         let mut added = Vec::new();
         let total = entries.len();
         let baseline = serde_json::to_vec(&self.index)?;
@@ -333,11 +348,35 @@ impl Registry {
             let hash = entry.metadata["contentHash"].as_str().unwrap().to_owned();
             self.entries.entry(hash.clone()).or_insert_with(|| {
                 added.push(hash);
-                entry
+                Arc::new(entry)
             });
         }
         if !added.is_empty() {
             self.index.entries = self.entries.keys().cloned().collect();
+            fn key(v: &Value) -> (Option<&str>, Option<&str>) {
+                (v["definitionHash"].as_str(), v["sourceSnapshot"].as_str())
+            }
+            for record in evidence {
+                if let Some(old) = self
+                    .index
+                    .evidence
+                    .iter()
+                    .find(|old| key(old) == key(&record))
+                {
+                    let current = crate::bundle::array(&old["dependencies"]);
+                    let new = crate::bundle::array(&record["dependencies"]);
+                    ensure!(
+                        current.len() == new.len()
+                            && current.iter().collect::<HashSet<_>>()
+                                == new.iter().collect::<HashSet<_>>(),
+                        "The registry already has different evidence for this definition and snapshot."
+                    );
+                } else {
+                    self.index.evidence.push(record);
+                }
+            }
+            self.index.evidence.sort_by(|a, b| key(a).cmp(&key(b)));
+            self.validate()?;
             self.commit(&added, Some(baseline))?;
         }
         let mut counts = BTreeMap::new();
@@ -354,6 +393,10 @@ impl Registry {
 }
 
 impl vci::Registry for Registry {
+    fn snapshot(&self) -> Option<Registry> {
+        Some(self.clone())
+    }
+
     fn name(&self) -> &str {
         self.name()
     }

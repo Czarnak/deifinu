@@ -1,12 +1,24 @@
 //! Produce the ordinary registry capture layout in memory. Publication and
 //! owner review remain separate operations, just as for a decoded directory.
 use super::*;
+use crate::bundle::Document;
 use std::collections::BTreeSet;
+
+pub(crate) struct Captured {
+    pub files: Files,
+    pub diagnostics: Vec<Value>,
+    pub evidence: Vec<Value>,
+}
 
 impl Saved {
     /// Empty selection means all compiled names. Include the exact transitive
     /// dependencies of each successful root; expose every skipped root.
     pub fn capture(&self, tokens: &[String]) -> Result<(Files, Vec<Value>)> {
+        let captured = self.capture_with_evidence(tokens)?;
+        Ok((captured.files, captured.diagnostics))
+    }
+
+    pub(crate) fn capture_with_evidence(&self, tokens: &[String]) -> Result<Captured> {
         let start = Instant::now();
         self.stamp.verify(start, true)?;
         let mut diagnostics = Vec::new();
@@ -67,6 +79,7 @@ impl Saved {
         for token in roots {
             graph.take(token, &mut entries)?;
         }
+        let evidence = self.dependency_evidence(&entries, graph.source.lists)?;
         let mut output = Files::new();
         let mut names = HashMap::new();
         for package in entries {
@@ -116,6 +129,62 @@ impl Saved {
             }
         }
         self.stamp.verify(start, true)?;
-        Ok((output, diagnostics))
+        Ok(Captured {
+            files: output,
+            diagnostics,
+            evidence,
+        })
+    }
+
+    // Keep references and child links from this exact decode. The ordinary
+    // registry capture layout has no place for that information.
+    fn dependency_evidence(
+        &self,
+        packages: &[Package],
+        lists: ResourceLists,
+    ) -> Result<Vec<Value>> {
+        if packages.is_empty() {
+            return Ok(Vec::new());
+        }
+        let index = "graphics/index.json";
+        let mut doc = Document {
+            lists,
+            manifest: json!({"contents":{"graphics":index,
+                "faceplates":packages.iter().map(|p| &p.metadata).collect::<Vec<_>>()}}),
+            ..Document::default()
+        };
+        let mut graphics = Vec::new();
+        for (id, image) in &self.images {
+            let format = if image.dimensions.is_some() {
+                "png"
+            } else {
+                "svg"
+            };
+            let name = image
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("graphic-{id}"));
+            let path = format!("graphics/{id}.{format}");
+            ensure!(
+                doc.graphics.insert(name, path.clone()).is_none(),
+                "Ambiguous graphic key."
+            );
+            graphics.push(json!({"id":id, "name":image.name, "file":path,
+                "format":format, "sha256":crate::hash::sha256_hex(&image.bytes)}));
+        }
+        doc.files
+            .insert(index.into(), json_bytes(&json!({"graphics":graphics}))?);
+        for package in packages {
+            let path = package.metadata["path"]
+                .as_str()
+                .context("Missing definition path.")?;
+            let bytes = package
+                .files
+                .get(path)
+                .context("Missing definition bytes.")?;
+            doc.definitions
+                .insert(path.into(), serde_json::from_slice(bytes)?);
+        }
+        crate::rdf::dependencies::capture_evidence(&doc, self.identity.system, &self.stamp.id)
     }
 }

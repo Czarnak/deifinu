@@ -2,7 +2,7 @@ use super::{Bundle, MAX_FILES, MIB};
 use anyhow::{Context, Result, ensure};
 use std::collections::HashSet;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use tempfile::{Builder, NamedTempFile};
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -36,45 +36,93 @@ pub fn validate_path(path: &str) -> Result<()> {
     Ok(())
 }
 
+/// Keep the resolved destination stable from before workspace ingestion
+/// through publication, even when a caller uses a directory junction.
+pub struct BundleDestination {
+    output: PathBuf,
+    resolved: PathBuf,
+    pub(super) zip: bool,
+}
+
+impl BundleDestination {
+    pub fn pin(destination: &Path, zip: bool) -> Result<Self> {
+        let output = std::path::absolute(destination)?;
+        let resolved = resolve_destination(&output)?;
+        Ok(Self {
+            output,
+            resolved,
+            zip,
+        })
+    }
+
+    pub fn resolved(&self) -> &Path {
+        &self.resolved
+    }
+
+    pub(super) fn check(
+        &self,
+        workspace: &Path,
+        compiled: Option<&crate::rdf::Stamp>,
+    ) -> Result<()> {
+        if self.zip {
+            ensure!(
+                self.output
+                    .as_os_str()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .ends_with(".deifinu"),
+                "Choose a .deifinu file for the ZIP destination. (Parameter 'outputArchive')"
+            );
+        }
+        ensure!(
+            !self
+                .resolved
+                .ancestors()
+                .any(|path| same_path(path, workspace)),
+            "Choose a bundle destination outside the VCI workspace."
+        );
+        if let Some(stamp) = compiled {
+            stamp.check_destination(&self.resolved)?;
+        }
+        self.unchanged()
+    }
+
+    fn unchanged(&self) -> Result<()> {
+        ensure!(
+            same_path(&resolve_destination(&self.output)?, &self.resolved),
+            "The bundle destination changed during publication."
+        );
+        ensure!(
+            !present(&self.output)?,
+            "The bundle destination already exists. Choose a new folder."
+        );
+        Ok(())
+    }
+}
+
 impl Bundle {
     /// Stage beside the destination, never replacing an existing file or folder.
     pub fn publish(&self, destination: &Path, zip: bool) -> Result<PathBuf> {
+        self.publish_to(&BundleDestination::pin(destination, zip)?)
+    }
+
+    pub fn publish_to(&self, destination: &BundleDestination) -> Result<PathBuf> {
+        destination.check(&self.workspace, self.compiled.as_ref())?;
         if let Some(stamp) = &self.compiled {
             stamp.verify(std::time::Instant::now(), true)?;
         }
-        if zip {
-            ensure!(
-                destination
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("deifinu")),
-                "Choose a .deifinu file for the ZIP destination."
-            );
-        }
-        let output = std::path::absolute(destination)?;
-        let parent = output
+        let parent = destination
+            .resolved
             .parent()
-            .context("Choose a destination outside the workspace.")?;
-        let existing = parent
-            .ancestors()
-            .find(|p| p.exists())
-            .context("No existing parent directory.")?;
-        // Check before creating even the missing parent folders.
-        self.check_parent(existing)?;
-        ensure!(
-            parent
-                .strip_prefix(existing)?
-                .components()
-                .all(|c| matches!(c, std::path::Component::Normal(_))),
-            "Choose an unambiguous destination path."
-        );
-        ensure!(
-            output.symlink_metadata().is_err(),
-            "The bundle destination already exists. Choose a new path."
-        );
+            .context("Choose a bundle destination outside the VCI workspace.")?;
         self.check_entries()?;
+        if destination.zip {
+            self.check_archive_limits()?;
+        }
+        destination.unchanged()?;
         fs::create_dir_all(parent)?;
-        self.check_parent(parent)?;
-        if zip {
+        destination.unchanged()?;
+        if destination.zip {
             let mut stage = NamedTempFile::new_in(parent)?;
             let mut writer = ZipWriter::new(stage.as_file_mut());
             for (name, data) in &self.files {
@@ -86,7 +134,8 @@ impl Bundle {
                 "The .deifinu archive file exceeds 128 MiB."
             );
             self.recheck_pair()?;
-            stage.persist_noclobber(&output)?;
+            destination.unchanged()?;
+            stage.persist_noclobber(&destination.resolved)?;
         } else {
             let stage = Builder::new().prefix(".deifinu-").tempdir_in(parent)?;
             for (name, data) in &self.files {
@@ -95,10 +144,11 @@ impl Bundle {
                 fs::File::create_new(path)?.write_all(data)?;
             }
             self.recheck_pair()?;
-            super::move_directory(stage.path(), &output)?;
+            destination.unchanged()?;
+            super::move_directory(stage.path(), &destination.resolved)?;
             let _ = stage.keep();
         }
-        Ok(output)
+        Ok(destination.output.clone())
     }
 
     fn recheck_pair(&self) -> Result<()> {
@@ -115,47 +165,13 @@ impl Bundle {
         Ok(())
     }
 
-    fn check_parent(&self, parent: &Path) -> Result<()> {
-        let resolved = parent.canonicalize()?;
-        if let Some(stamp) = &self.compiled {
-            stamp.check_destination(&resolved)?;
-        }
-        ensure!(
-            !resolved.starts_with(&self.workspace),
-            "Choose a bundle destination outside the VCI workspace."
-        );
-        Ok(())
-    }
-
     pub(crate) fn check_entries(&self) -> Result<()> {
-        ensure!(
-            self.files.len() <= MAX_FILES,
-            "The .deifinu archive cannot contain more than 8,192 entries."
-        );
         let mut names = HashSet::new();
-        let mut total = 0;
-        let mut directory_bytes = 0;
-        for (path, data) in &self.files {
+        for path in self.files.keys() {
             validate_path(path)?;
-            // These archives have no extra fields or entry comments. Account
-            // for the fixed ZIP directory header and UTF-8 name per entry.
-            directory_bytes += 46 + path.len();
-            ensure!(
-                directory_bytes <= 16 * MIB && path.len() <= u16::MAX as usize,
-                "The .deifinu archive directory exceeds viewer limits."
-            );
             ensure!(
                 names.insert(path.to_lowercase()),
                 "Multiple files share the same archive path: {path}"
-            );
-            ensure!(
-                data.len() <= 32 * MIB,
-                "A .deifinu archive entry exceeds 32 MiB: {path}"
-            );
-            total += data.len();
-            ensure!(
-                total <= 128 * MIB,
-                "The .deifinu archive contents exceed 128 MiB."
             );
         }
         for name in &names {
@@ -167,6 +183,70 @@ impl Bundle {
             }
         }
         Ok(())
+    }
+
+    fn check_archive_limits(&self) -> Result<()> {
+        ensure!(
+            self.files.len() <= MAX_FILES,
+            "The .deifinu archive cannot contain more than 8,192 entries."
+        );
+        let mut total = 0;
+        let mut directory_bytes = 0;
+        for (path, data) in &self.files {
+            // These archives have no extra fields or entry comments. Account
+            // for the fixed ZIP directory header and UTF-8 name per entry.
+            directory_bytes += 46 + path.len();
+            ensure!(
+                directory_bytes <= 16 * MIB && path.len() <= u16::MAX as usize,
+                "The .deifinu archive directory exceeds viewer limits."
+            );
+            ensure!(
+                data.len() <= 32 * MIB,
+                "A .deifinu archive entry exceeds 32 MiB: {path}"
+            );
+            total += data.len();
+            ensure!(
+                total <= 128 * MIB,
+                "The .deifinu archive contents exceed 128 MiB."
+            );
+        }
+        Ok(())
+    }
+}
+
+fn resolve_destination(output: &Path) -> Result<PathBuf> {
+    let mut existing = output
+        .parent()
+        .context("Choose a bundle destination outside the VCI workspace.")?;
+    while !present(existing)? {
+        existing = existing.parent().context("No existing parent directory.")?;
+    }
+    let suffix = output.strip_prefix(existing)?;
+    ensure!(
+        suffix
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_))),
+        "Choose an unambiguous destination path."
+    );
+    Ok(existing.canonicalize()?.join(suffix))
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        left.to_string_lossy().to_lowercase() == right.to_string_lossy().to_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        left == right
     }
 }
 
@@ -183,10 +263,7 @@ pub(crate) fn move_directory(stage: &Path, output: &Path) -> Result<()> {
     // (e.g. antivirus scanning a staged source) can briefly prevent a move.
     let mut delay = 25;
     loop {
-        ensure!(
-            output.symlink_metadata().is_err(),
-            "The bundle destination already exists."
-        );
+        ensure!(!present(output)?, "The bundle destination already exists.");
         match fs::rename(stage, output) {
             Err(error)
                 if cfg!(windows)

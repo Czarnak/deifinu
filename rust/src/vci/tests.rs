@@ -144,6 +144,155 @@ fn selects_cyclic_windows_and_script_calls_by_device_and_preserves_sources() {
 }
 
 #[test]
+fn unicode_workspace_sources_preserve_the_original_bytes() -> Result<()> {
+    let dir = tempdir()?;
+    let config: Vec<_> = "\u{feff}<WorkspaceLanguage>pl-PL</WorkspaceLanguage>"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let yaml: Vec<_> = screen("Żółć", "Żółć")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    write(dir.path(), ENTRY, "");
+    write(dir.path(), LANGUAGE, "");
+    fs::write(dir.path().join(ENTRY), &yaml)?;
+    fs::write(dir.path().join(LANGUAGE), config)?;
+    let ws = Workspace::read(dir.path())?;
+    assert_eq!(ws.inventory()["language"], "pl-PL");
+    let bundle = ws.build(&["Żółć".into()], &[])?;
+    assert_eq!(bundle.files[&format!("source/{ENTRY}")], yaml);
+    assert!(decode_text(&[0xfe, 0xff, 0x41]).is_none());
+    assert!(decode_text(&[0xff, 0xfe, 0, 0, 0xff]).is_none());
+    Ok(())
+}
+
+#[test]
+fn selected_names_win_over_exclusions_and_are_validated_first() -> Result<()> {
+    let temp = tempdir()?;
+    let dir = temp.path();
+    write(dir, ENTRY, &screen("Main", "Detail"));
+    write(dir, DETAIL, &screen("Detail", "Main"));
+    write(
+        dir,
+        "Device/Screens/Broken.screen.hmi.yml",
+        "#Version: 2.0\nScreens: {}",
+    );
+    let workspace = Workspace::read(dir)?;
+    let named = [
+        String::from("detail"),
+        ENTRY.replace('/', "\\"),
+        ENTRY.into(),
+    ];
+    let plan = workspace.plan(&named, &["Detail".into(), "Main".into()])?;
+    assert_eq!(
+        plan["screens"],
+        json!([
+            {"path":DETAIL, "name":"Detail", "explicit":true, "reasons":[]},
+            {"path":ENTRY, "name":"Main", "explicit":true, "reasons":[]}
+        ])
+    );
+    let bad = workspace.plan(
+        &[r"device\screens\broken.screen.hmi.yml".into()],
+        &["absent".into()],
+    );
+    assert_eq!(
+        bad.unwrap_err().to_string(),
+        "The selected screen 'device/screens/broken.screen.hmi.yml' is invalid. See the workspace diagnostics."
+    );
+    assert!(workspace.plan(&named, &["absent".into()]).is_err());
+    Ok(())
+}
+
+#[test]
+fn default_selection_and_dependencies_follow_utf16_ordinal_path_order() -> Result<()> {
+    let dir = tempdir()?;
+    let earlier = "Device/Screens/🟢.screen.hmi.yml";
+    let later = "Device/Screens/\u{e000}.screen.hmi.yml";
+    write(dir.path(), ENTRY, &screen("Main", "First"));
+    write(dir.path(), earlier, &screen("First", "Main"));
+    write(dir.path(), later, &screen("Second", "Main"));
+    write(
+        dir.path(),
+        "Device/Screens/Main.screen.VirtualTriggerModule.hmi.js",
+        "UI.SysFct.ChangeScreenAsync('Second', ''); UI.SysFct.ChangeScreen('Second', '');",
+    );
+    let ws = Workspace::read(dir.path())?;
+    let plan = ws.plan(&["Main".into()], &[])?;
+    assert_eq!(plan["screens"][1]["path"], earlier);
+    assert_eq!(plan["screens"][2]["path"], later);
+    assert_eq!(
+        plan["screens"][2]["reasons"],
+        json!([{"sourcePath": ENTRY, "reason": "Screen change"}])
+    );
+    let all = ws.build(&[], &["Second".into()])?;
+    let inventory: Value = serde_json::from_slice(&all.files["reports/inventory.json"])?;
+    assert_eq!(inventory["screens"][1]["path"], earlier);
+    assert_eq!(inventory["screens"][2]["path"], later);
+    Ok(())
+}
+
+#[test]
+fn resource_paths_and_missing_references_use_utf16_ordinal_order() -> Result<()> {
+    let dir = tempdir()?;
+    let earlier = "Device/HMI tags/😀.hmi.yml";
+    let later = "Device/HMI tags/\u{e000}.hmi.yml";
+    for path in [later, earlier] {
+        write(dir.path(), path, "#Version: 2.0\nTagTables: { Table: {} }");
+    }
+    let source =
+        screen("Main", "Main").replace("Tag: 'Speed[0]'", "Tag: '\u{e000}', More: { Tag: '😀' }");
+    write(dir.path(), ENTRY, &source);
+    let bundle = Workspace::read(dir.path())?.build(&[], &[])?;
+    let manifest: Value = serde_json::from_slice(&bundle.files["bundle.json"])?;
+    assert_eq!(
+        manifest["contents"]["resources"],
+        json!([format!("source/{earlier}"), format!("source/{later}")])
+    );
+    let report: Value = serde_json::from_slice(&bundle.files["reports/inventory.json"])?;
+    let issues = &report["resources"]["referenceIssues"];
+    assert_eq!(issues[0]["reference"], "😀");
+    assert_eq!(issues[1]["reference"], "\u{e000}");
+    Ok(())
+}
+
+#[test]
+fn diagnostics_remain_in_the_device_scope_and_keep_computed_targets() -> Result<()> {
+    let dir = tempdir()?;
+    let entry = "Site/Screens/A/Screens/Entry.screen.hmi.yml";
+    write(dir.path(), entry, &screen("Entry", "Remote"));
+    write(
+        dir.path(),
+        "Site/Screens/B/Screens/Remote.screen.hmi.yml",
+        &screen("Remote", "Remote"),
+    );
+    write(
+        dir.path(),
+        "Site/Screens/A/Screens/Entry.screen.VirtualEventModule.hmi.js",
+        "UI.SysFct.OpenScreenInPopup('panel', computed);",
+    );
+    let ws = Workspace::read(dir.path())?;
+    let bundle = ws.build(&["Entry".into()], &[])?;
+    assert_eq!(
+        bundle
+            .files
+            .keys()
+            .filter(|name| name.starts_with("screens/"))
+            .count(),
+        1
+    );
+    let screen: Value = serde_json::from_slice(&bundle.files["screens/0001.json"])?;
+    let messages = screen["diagnostics"].as_array().unwrap();
+    assert!(messages.contains(&json!(
+        "Pop-up target is computed or unsupported. Select the target screen manually."
+    )));
+    assert!(messages.contains(&json!(
+        "Screen window target “Remote” was not found in the source device or folder."
+    )));
+    Ok(())
+}
+
+#[test]
 fn enforces_source_bounds_and_safe_portable_paths() {
     for name in [
         "",
@@ -163,7 +312,11 @@ fn enforces_source_bounds_and_safe_portable_paths() {
     let dir = tempdir().unwrap();
     let file = fs::File::create(dir.path().join("Large.hmi.yml")).unwrap();
     file.set_len(32 * 1024 * 1024 + 1).unwrap();
-    assert!(Workspace::read(dir.path()).is_err());
+    drop(file);
+    assert_eq!(
+        Workspace::read(dir.path()).err().unwrap().to_string(),
+        "SIMATIC SD source exceeds the 32 MiB file or 64 MiB workspace limit."
+    );
 }
 
 #[test]
@@ -206,6 +359,148 @@ fn publishes_new_folders_and_archives_only_outside_the_workspace() {
         zip.by_name(name).unwrap().read_to_end(&mut bytes).unwrap();
         assert_eq!(&bytes, data);
     }
+}
+
+#[test]
+fn zip_validates_output_before_selection_and_directories_after_selection() -> Result<()> {
+    let dir = tempdir()?;
+    let input = dir.path().join("input");
+    write(&input, ENTRY, &screen("Main", "Absent"));
+    let ws = Workspace::read(&input)?;
+    let saved = crate::rdf::Saved::open(
+        &Path::new("../tests/fixtures/producer-rdf/project/IM/HMI/I/1/Saved").canonicalize()?,
+    )?;
+    let invalid = ["Missing".into()];
+    let wrong = BundleDestination::pin(&dir.path().join("wrong.zip"), true)?;
+    let error = ws
+        .build_for_output(&invalid, &[], None, &wrong, None)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Choose a .deifinu file"));
+    let directory = BundleDestination::pin(&input.join("folder"), false)?;
+    let error = ws
+        .build_for_output(&invalid, &[], None, &directory, None)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("selected screen was not found"));
+    for zip in [false, true] {
+        let target = BundleDestination::pin(&input.join("nested/out.deifinu"), zip)?;
+        let error = ws
+            .build_for_output(&[], &[], None, &target, Some(&saved))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Choose a bundle destination outside the VCI workspace."
+        );
+        let target = BundleDestination::pin(&saved.path().join("out.deifinu"), zip)?;
+        let error = ws
+            .build_for_output(&[], &[], None, &target, Some(&saved))
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Choose a bundle destination outside the compiled project."
+        );
+    }
+    assert!(!input.join("nested").exists());
+    Ok(())
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn retargeted_destination_cannot_redirect_a_bundle_into_temporary_storage() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let input = root.join("input");
+    let alias = root.join("alias");
+    let reserved = root.join("data/workspaces");
+    write(&input, ENTRY, &screen("Main", "Main"));
+    fs::create_dir_all(&reserved)?;
+    fs::create_dir(&alias)?;
+    let target = BundleDestination::pin(&alias.join("nested/out.deifinu"), true)?;
+    let ws = Workspace::read(&input)?;
+    let bundle = ws.build_for_output(&[], &[], None, &target, None)?;
+
+    fs::rename(&alias, root.join("original"))?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&reserved, &alias)?;
+    #[cfg(windows)]
+    {
+        let result = std::process::Command::new("pwsh")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg("New-Item -ItemType Junction -Path $env:LINK -Target $env:DEST -ErrorAction Stop | Out-Null")
+            .env("LINK", &alias)
+            .env("DEST", &reserved)
+            .output()?;
+        assert!(result.status.success(), "{:?}", result.stderr);
+    }
+    assert!(ws.build_for_output(&[], &[], None, &target, None).is_err());
+    assert!(bundle.publish_to(&target).is_err());
+    assert_eq!(fs::read_dir(reserved)?.count(), 0);
+    Ok(())
+}
+
+#[test]
+fn zip_only_limits_and_publication_errors_leave_no_destination_or_stage() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let source = root.join("input");
+    write(&source, ENTRY, &screen("Main", "Main"));
+    let mut bundle = Workspace::read(&source)?.build(&[], &[])?;
+    assert_eq!(
+        bundle.publish(&source, false).unwrap_err().to_string(),
+        "Choose a bundle destination outside the VCI workspace."
+    );
+    assert_eq!(
+        bundle
+            .publish(&root.join("bad.zip"), true)
+            .unwrap_err()
+            .to_string(),
+        "Choose a .deifinu file for the ZIP destination. (Parameter 'outputArchive')"
+    );
+    let kept = root.join("existing.deifinu");
+    fs::write(&kept, b"preserve")?;
+    for zip in [false, true] {
+        assert_eq!(
+            bundle.publish(&kept, zip).unwrap_err().to_string(),
+            "The bundle destination already exists. Choose a new folder."
+        );
+        assert_eq!(fs::read(&kept)?, b"preserve");
+    }
+
+    let archive = root.join("new.deifinu");
+    while bundle.files.len() < MAX_FILES {
+        bundle
+            .files
+            .insert(format!("auxiliary/{}", bundle.files.len()), vec![]);
+    }
+    bundle.files.insert("extra".into(), vec![]);
+    bundle.check_entries()?;
+    assert_eq!(
+        bundle.publish(&archive, true).unwrap_err().to_string(),
+        "The .deifinu archive cannot contain more than 8,192 entries."
+    );
+    assert_eq!(fs::read_dir(root)?.count(), 2);
+    Ok(())
+}
+
+#[test]
+fn errors_during_directory_staging_clean_up_new_files() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path();
+    let source = root.join("input");
+    write(&source, ENTRY, &screen("Main", "Main"));
+    let mut bundle = Workspace::read(&source)?.build(&[], &[])?;
+    // The oversized filename fails only after earlier payload files were staged.
+    bundle
+        .files
+        .insert(format!("z/{}", "a".repeat(300)), vec![1]);
+    let output = root.join("result");
+    assert!(bundle.publish(&output, false).is_err());
+    assert!(!output.exists());
+    assert_eq!(fs::read_dir(root)?.count(), 1);
+    Ok(())
 }
 
 #[test]

@@ -1,4 +1,6 @@
-use super::{Diagnostic, MIB, Workspace, resources::Resources};
+use super::{
+    BundleDestination, Diagnostic, MIB, Workspace, catalog::Selected, ordinal, resources::Resources,
+};
 use crate::projection;
 use anyhow::{Context, Result, ensure};
 use regex::Regex;
@@ -10,8 +12,9 @@ use std::sync::LazyLock;
 pub struct Bundle {
     pub files: BTreeMap<String, Vec<u8>>,
     pub(super) workspace: PathBuf,
-    // Carry the reviewed selection for dependencies that may only appear
-    // inside a compiled faceplate, without copying registry payloads.
+    // Keep nested dependencies tied to the same selection as direct links.
+    // Immutable entry bytes are shared, even when the registry is later changed.
+    pub(crate) registry: Option<crate::registry::Registry>,
     pub(crate) registry_pins: BTreeMap<String, Option<String>>,
     pub(crate) compiled: Option<crate::rdf::Stamp>,
 }
@@ -39,6 +42,9 @@ impl Bundle {
 }
 
 pub trait Registry {
+    fn snapshot(&self) -> Option<crate::registry::Registry> {
+        None
+    }
     fn name(&self) -> &str;
     fn resolve(&self, token: &str) -> Result<Resolution>;
     fn pins(&self) -> BTreeMap<String, Option<String>> {
@@ -82,9 +88,38 @@ impl Workspace {
         excluded: &[String],
         registry: Option<&dyn Registry>,
     ) -> Result<Bundle> {
+        self.build_selection(self.bundle_selection(selected, excluded)?, registry)
+    }
+
+    pub fn build_for_output(
+        &self,
+        selected: &[String],
+        excluded: &[String],
+        registry: Option<&dyn Registry>,
+        destination: &BundleDestination,
+        compiled: Option<&crate::rdf::Saved>,
+    ) -> Result<Bundle> {
+        // The archive validates its outer destination before selecting screens.
+        // Folder writes validate after selection. Both precede compiled pairing.
+        let validate = || destination.check(&self.root, compiled.map(|saved| saved.snapshot()));
+        if destination.zip {
+            validate()?;
+        }
+        let selection = self.bundle_selection(selected, excluded)?;
+        if !destination.zip {
+            validate()?;
+        }
+        self.build_selection(selection, registry)
+    }
+
+    fn bundle_selection(
+        &self,
+        selected: &[String],
+        excluded: &[String],
+    ) -> Result<Vec<Selected<'_>>> {
         let all;
         let selected = if selected.is_empty() {
-            all = self.screens.keys().cloned().collect::<Vec<_>>();
+            all = self.ordered_screen_paths();
             &all
         } else {
             selected
@@ -92,13 +127,21 @@ impl Workspace {
         let selection = self.select(selected, excluded)?;
         ensure!(
             !selection.is_empty(),
-            "Select at least one screen for the bundle."
+            "Select at least one screen for the bundle. (Parameter 'selected')"
         );
+        Ok(selection)
+    }
 
+    fn build_selection(
+        &self,
+        selection: Vec<Selected<'_>>,
+        registry: Option<&dyn Registry>,
+    ) -> Result<Bundle> {
         let mut bundle = Bundle {
             files: BTreeMap::new(),
             workspace: self.root.clone(),
             compiled: None,
+            registry: registry.and_then(Registry::snapshot),
             registry_pins: registry.map(Registry::pins).unwrap_or_default(),
         };
         let mut budget = Budget::default();
@@ -107,7 +150,9 @@ impl Workspace {
         let mut sources = vec![];
         let mut resource_paths = vec![];
         let resources = Resources::collect(self, &selection);
-        for &path in &resources.paths {
+        let mut paths: Vec<_> = resources.paths.iter().copied().collect();
+        paths.sort_unstable_by(|a, b| ordinal(a, b));
+        for path in paths {
             let name = format!("source/{path}");
             let bytes = &self.sources[path].bytes;
             if name.to_lowercase().ends_with(".hmi.yml") {
@@ -186,7 +231,7 @@ impl Workspace {
                 &mut diagnostics,
             )?;
             let name = format!("screens/{:04}.json", views.len() + 1);
-            let bytes = serde_json::to_vec(&view)?;
+            let bytes = crate::wire::bytes(&view)?;
             budget.projection(&name, bytes.len())?;
             bundle.files.insert(name.clone(), bytes);
             views.push(name);
@@ -201,7 +246,7 @@ impl Workspace {
                 "types":faceplates.references.len(), "missingGraphics":faceplates.missing_graphics
             }
         });
-        let bytes = serde_json::to_vec(&report)?;
+        let bytes = crate::wire::bytes(&report)?;
         budget.projection(INVENTORY, bytes.len())?;
         bundle.files.insert(INVENTORY.into(), bytes);
 
@@ -219,7 +264,7 @@ impl Workspace {
             "schemaVersion": "0.5",
             "name": "Unified VCI session",
             "createdAt": crate::timestamps::now(),
-            "producer": { "name": "Deifinu", "version": env!("CARGO_PKG_VERSION") },
+            "producer": { "name": "Deifinu", "version": crate::product_version() },
             "source": { "tiaVersion": "V21.1", "project":null, "hmiDevice":hmi_device, "deviceType":null },
             "languages": languages, "registry":registry.map(Registry::name),
             "contents": {
@@ -227,10 +272,10 @@ impl Workspace {
                 "faceplates":faceplates.references, "scenarios":[]
             }
         });
-        let bytes = serde_json::to_vec(&manifest)?;
+        let bytes = crate::wire::bytes(&manifest)?;
         ensure!(
             bytes.len() <= 16 * MIB,
-            "Bundle manifest exceeds the 16 MiB file limit."
+            "Bundle JSON 'bundle.json' exceeds the 16 MiB file limit. Choose fewer screens or resources."
         );
         bundle.files.insert("bundle.json".into(), bytes);
         bundle.check_entries()?;
@@ -249,19 +294,27 @@ struct Budget {
 
 impl Budget {
     fn source(&mut self, path: &str, size: usize) -> Result<()> {
+        ensure!(
+            size <= 16 * MIB,
+            "Renderer source '{path}' exceeds the 16 MiB YAML file limit."
+        );
         self.source += size;
         ensure!(
-            size <= 16 * MIB && self.source <= 64 * MIB,
-            "Renderer source '{path}' exceeds the 16 MiB file or 64 MiB YAML limit."
+            self.source <= 64 * MIB,
+            "Renderer source '{path}' exceeds the bundle's 64 MiB YAML limit. Choose fewer screens or resources."
         );
         Ok(())
     }
 
     fn projection(&mut self, path: &str, size: usize) -> Result<()> {
+        ensure!(
+            size <= 16 * MIB,
+            "Bundle JSON '{path}' exceeds the 16 MiB file limit. Choose fewer screens or resources."
+        );
         self.projection += size;
         ensure!(
-            size <= 16 * MIB && self.projection <= 64 * MIB,
-            "Bundle JSON '{path}' exceeds the 16 MiB file or 64 MiB projection limit."
+            self.projection <= 64 * MIB,
+            "Bundle JSON '{path}' exceeds the bundle's 64 MiB projection limit. Choose fewer screens or resources."
         );
         Ok(())
     }

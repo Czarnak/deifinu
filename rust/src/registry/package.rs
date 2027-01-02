@@ -193,8 +193,10 @@ pub(super) fn capture(root: &Path) -> Result<(Vec<Entry>, Vec<Value>)> {
 pub(super) fn from_saved(
     saved: &crate::rdf::Saved,
     types: &[String],
+    evidence: &mut Vec<Value>,
 ) -> Result<(Vec<Entry>, Vec<Value>)> {
-    let (mut files, issues) = saved.capture(types)?;
+    let captured = saved.capture_with_evidence(types)?;
+    let mut files = captured.files;
     let mut entries = Vec::new();
     let definitions: Vec<_> = files
         .keys()
@@ -228,5 +230,6 @@ pub(super) fn from_saved(
         files.is_empty(),
         "Unreferenced file in captured definitions."
     );
-    Ok((entries, issues))
+    *evidence = captured.evidence;
+    Ok((entries, captured.diagnostics))
 }

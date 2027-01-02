@@ -49,13 +49,12 @@ pub fn project(path: &str, document: &Value) -> Result<Value> {
     let root = view.node(name, data, "screen", true, Transform::IDENTITY);
     let width = view.dimension(data, "Width", view.right);
     let height = view.dimension(data, "Height", view.bottom);
-    let mut screen = json!({
+    Ok(json!({
         "name": name, "sourcePath": path,
         "width": width, "height": height,
+        "root": root,
         "diagnostics": view.diagnostics,
-    });
-    screen["root"] = root;
-    Ok(screen)
+    }))
 }
 
 #[derive(Default)]
@@ -126,9 +125,9 @@ impl<'a> Projection<'a> {
             None
         };
         let mut node = json!({
-            "id": self.next_id.to_string(), "name": name, "kind": kind,
-            "objectType": object_type, "visible": visible,
-            "faceplateType": faceplate, "geometry": geometry,
+            "id": self.next_id.to_string(), "name": name,
+            "objectType": object_type, "kind": kind, "visible": visible,
+            "faceplateType": faceplate,
         });
         // Keep properties in export order. Avoid cloning whole subtrees at
         // every group level when attaching the projection to its parent.
@@ -140,6 +139,7 @@ impl<'a> Projection<'a> {
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
         );
+        node["geometry"] = json!(geometry);
         let mut children = Vec::new();
         if let Some(items) = data[collection].as_object() {
             for (child_name, child) in items {

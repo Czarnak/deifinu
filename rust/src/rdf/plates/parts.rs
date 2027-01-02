@@ -14,7 +14,7 @@ pub(super) struct Ports(HashMap<String, Port>);
 type Locals<'a> = HashMap<&'a str, &'a Value>;
 pub(super) struct Interfaces {
     pub ports: Ports,
-    targets: HashMap<u32, Ports>,
+    targets: HashMap<String, Ports>,
 }
 
 fn interface_part(part: &Value) -> bool {
@@ -22,7 +22,13 @@ fn interface_part(part: &Value) -> bool {
 }
 
 fn scalar(tag: &Value) -> Option<&str> {
-    if tag["$type"] != "VCS20LocalSimpleTag" || tag.get("member").is_some() {
+    if tag["$type"] != "VCS20LocalSimpleTag"
+        || tag.get("member").is_some()
+        || tag["objectId"]
+            .as_u64()
+            .and_then(|id| i32::try_from(id).ok())
+            .is_none()
+    {
         return None;
     }
     let kind = tag["dataType"].as_str()?.strip_prefix("ChromDataType_")?;
@@ -44,10 +50,15 @@ impl Ports {
 
     fn from_definition(def: &Value, locals: &Locals<'_>) -> Result<Self> {
         let mut result = Self::default();
+        let mut names = HashSet::new();
         for entry in array(&def["interface"]) {
             let name = entry["name"]
                 .as_str()
                 .context("Missing compiled interface name.")?;
+            ensure!(
+                !name.trim().is_empty() && names.insert(name),
+                "Ambiguous faceplate interface name."
+            );
             match entry["$type"].as_str() {
                 Some("VCS20FaceplateProperty") if entry["isArray"] == false => {
                     if let Some(kind) = entry["typeSpecifier"].as_str().filter(|ty| {
@@ -89,17 +100,29 @@ impl Ports {
 
 impl Interfaces {
     pub fn read(def: &Value) -> Result<Self> {
-        let locals = array(&def["localTags"])
-            .iter()
-            .filter_map(|tag| Some((tag["name"].as_str()?, tag)))
-            .collect::<Locals<'_>>();
+        let mut locals = Locals::new();
+        for tag in array(&def["localTags"]) {
+            if let Some(name) = tag["name"].as_str().filter(|name| !name.trim().is_empty()) {
+                ensure!(
+                    locals.insert(name, tag).is_none(),
+                    "Ambiguous local tag name."
+                );
+            }
+        }
         let ports = Ports::from_definition(def, &locals)?;
         let mut targets = HashMap::new();
-        let sources = array(&def["faceplate"]["parts"])
-            .iter()
-            .filter(|p| interface_part(p))
-            .filter_map(|p| p["elementId"].as_u64())
-            .collect::<HashSet<_>>();
+        let mut sources = HashMap::new();
+        for part in array(&def["faceplate"]["parts"]) {
+            if let Some(id) = part["elementId"]
+                .as_u64()
+                .filter(|&id| id <= i32::MAX as u64)
+            {
+                sources
+                    .entry(id)
+                    .and_modify(|unique| *unique = false)
+                    .or_insert(interface_part(part));
+            }
+        }
         let items = std::iter::once(&def["faceplate"]).chain(array(&def["screenItems"]));
         for owner in items {
             let mut required = Ports::default();
@@ -111,8 +134,11 @@ impl Interfaces {
                 .collect::<Vec<_>>();
             while let Some((part, direct)) = pending.pop() {
                 ensure!(
-                    part.get("events").is_none(),
-                    "Events on compiled parts are unsupported."
+                    !part["events"].is_object()
+                        && array(&part["events"]).is_empty()
+                        && (part["dynamics"].is_null() || part["dynamics"].is_object())
+                        && part["type"] != "HmiFaceplateContainer",
+                    "A named faceplate part uses behavior that the viewer cannot replay."
                 );
                 let target = direct && container && interface_part(part);
                 for (key, binding) in part["dynamics"].as_object().into_iter().flatten() {
@@ -128,7 +154,7 @@ impl Interfaces {
                             && link["sourcePropertyId"] == "_NAMED_PROPERTY_"
                             && link["sourceScreenItemElemtId"]
                                 .as_u64()
-                                .is_some_and(|id| sources.contains(&id)),
+                                .is_some_and(|id| sources.get(&id) == Some(&true)),
                         "Unsupported compiled part binding."
                     );
                     let Some(port @ Port::Property(_)) = link["optionalName"]["name"]
@@ -174,11 +200,7 @@ impl Interfaces {
                 }
             }
             if !required.0.is_empty() {
-                let id = u32::try_from(
-                    owner["elementId"]
-                        .as_u64()
-                        .context("Missing nested container ID.")?,
-                )?;
+                let id = item_id(owner).context("Missing nested container ID.")?;
                 ensure!(
                     targets.insert(id, required).is_none(),
                     "Ambiguous nested container."
@@ -188,8 +210,8 @@ impl Interfaces {
         Ok(Self { ports, targets })
     }
 
-    pub fn check(&self, id: u32, child: &Ports) -> Result<()> {
-        if let Some(targets) = self.targets.get(&id) {
+    pub fn check(&self, id: &str, child: &Ports) -> Result<()> {
+        if let Some(targets) = self.targets.get(id) {
             ensure!(
                 targets
                     .0

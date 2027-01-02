@@ -4,13 +4,10 @@ pub mod parser;
 #[cfg(windows)]
 mod startup;
 mod usage;
+mod vci;
 
 use anyhow::{Context, Result, ensure};
-use deifinu::{
-    bundle::array,
-    registry::Registry,
-    vci::{self, Workspace},
-};
+use deifinu::{bundle::array, registry::Registry};
 use parser::Integration;
 use serde_json::{Value, json};
 use std::ffi::OsString;
@@ -74,137 +71,6 @@ enum Faceplates {
 
 fn text(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
-}
-
-fn inventory(workspace: &Path, json: bool) -> Result<bool> {
-    let report = Workspace::read(workspace)
-        .context("Error reading VCI workspace")?
-        .inventory();
-    let diagnostics = array(&report["diagnostics"]);
-    if json {
-        writeln!(std::io::stdout().lock(), "{report}")?;
-    } else {
-        writeln!(
-            std::io::stdout().lock(),
-            "Workspace language: {}",
-            report["language"].as_str().unwrap_or("(unspecified)")
-        )?;
-        for (label, key) in [
-            ("Devices", "devices"),
-            ("Screens", "screens"),
-            ("Screen text libraries", "textLibraries"),
-            ("Screen font libraries", "fontLibraries"),
-            ("Screen event modules", "eventModules"),
-            ("Screen trigger modules", "triggerModules"),
-            ("Tag tables", "tagTables"),
-            ("Global script packages", "globalScripts"),
-        ] {
-            writeln!(
-                std::io::stdout().lock(),
-                "{label}: {}",
-                report["inventory"][key]
-            )?;
-        }
-        for issue in diagnostics {
-            writeln!(
-                std::io::stderr().lock(),
-                "Error ({}) in {}: {}",
-                text(&issue["code"]),
-                text(&issue["path"]),
-                text(&issue["message"])
-            )?;
-        }
-    }
-    Ok(diagnostics.is_empty())
-}
-
-impl Vci {
-    fn run(self, output_check: Result<()>) -> Result<bool> {
-        match self {
-            Self::Inventory { workspace, json } => inventory(&workspace, json),
-            Self::Bundle {
-                workspace,
-                destination,
-                options,
-            } => {
-                let parser::BundleOptions {
-                    screen,
-                    exclude,
-                    registry,
-                    zip,
-                    compiled,
-                    confirm_unverified_compiled,
-                    json,
-                    ..
-                } = options;
-                let publish = || -> Result<(PathBuf, serde_json::Value)> {
-                    output_check?;
-                    let workspace = Workspace::read(&workspace)?;
-                    let registry = registry.as_deref().map(Registry::open).transpose()?;
-                    let registry = registry.as_ref().map(|r| r as &dyn vci::Registry);
-                    let bundle = workspace.build_with_registry(&screen, &exclude, registry)?;
-                    let (bundle, report) = if let Some(path) = compiled {
-                        deifinu::rdf::Saved::open(&path)?.pair(
-                            &workspace,
-                            bundle,
-                            confirm_unverified_compiled,
-                        )?
-                    } else {
-                        (bundle, serde_json::Value::Null)
-                    };
-                    Ok((bundle.publish(&destination, zip)?, report))
-                };
-                match publish() {
-                    Ok((path, report)) => {
-                        if json {
-                            writeln!(
-                                std::io::stdout().lock(),
-                                "{}",
-                                json!({"status":"success","destination":path,"graphics":report,"diagnostics":[]})
-                            )?;
-                        } else {
-                            writeln!(
-                                std::io::stdout().lock(),
-                                "Bundle written to {}",
-                                path.display()
-                            )?;
-                            if report.is_null() {
-                                writeln!(
-                                    std::io::stdout().lock(),
-                                    "Screen-only bundle. No Saved compile was selected."
-                                )?;
-                            } else {
-                                writeln!(
-                                    std::io::stdout().lock(),
-                                    "{} graphics included. User-confirmed pair. Freshness unverified.",
-                                    report["written"]
-                                )?;
-                            }
-                        }
-                        Ok(true)
-                    }
-                    Err(error) => {
-                        write!(
-                            std::io::stderr().lock(),
-                            "Error creating VCI bundle: {error:#}{}",
-                            usage::EOL
-                        )?;
-                        if json {
-                            let failure = if let Some(gaps) =
-                                error.downcast_ref::<deifinu::rdf::Incomplete>()
-                            {
-                                json!({"status":"failure","code":"compiled-dependencies-incomplete","diagnostics":gaps.0})
-                            } else {
-                                json!({"status":"failure","code":"bundle-failed","diagnostics":[]})
-                            };
-                            write!(std::io::stdout().lock(), "{failure}{}", usage::EOL)?;
-                        }
-                        Ok(false)
-                    }
-                }
-            }
-        }
-    }
 }
 
 impl Faceplates {
@@ -337,28 +203,8 @@ impl Command {
         let success = match self {
             Self::Doctor { json } => deifinu::doctor::run(json),
             Self::Integration(operation) => return integration(operation, output_check),
-            Self::Vci(command) => command.run(output_check),
-            Self::Graphics(Graphics::Probe { saved }) => {
-                let report =
-                    deifinu::rdf::probe(&saved).context("Error probing compiled graphics")?;
-                writeln!(std::io::stdout().lock(), "Device: {}", report.device)?;
-                writeln!(
-                    std::io::stdout().lock(),
-                    "Compiled at: {}",
-                    report.compiled_at.as_deref().unwrap_or("(unknown)")
-                )?;
-                writeln!(std::io::stdout().lock(), "Reader: Native RDF")?;
-                writeln!(std::io::stdout().lock(), "Images: {}", report.images)?;
-                writeln!(
-                    std::io::stdout().lock(),
-                    "Images skipped: {}",
-                    report.skipped
-                )?;
-                for issue in report.warnings {
-                    writeln!(std::io::stderr().lock(), "Warning: {issue}")?;
-                }
-                Ok(true)
-            }
+            Self::Vci(command) => command.run(output_check, data_root),
+            Self::Graphics(Graphics::Probe { saved }) => vci::probe(&saved),
             Self::Faceplates(command) => output_check
                 .and_then(|()| command.run())
                 .context("Error managing faceplate registry"),

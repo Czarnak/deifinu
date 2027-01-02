@@ -7,28 +7,26 @@ use crate::{
 };
 use serde_json::{Value, json};
 
+mod graphic_join;
+mod graphic_screen;
+mod graphics;
+
 #[derive(Clone)]
 pub(crate) struct Stamp {
     root: PathBuf,
     pub(crate) id: String,
+    inputs: selection::Inputs,
+    pub(crate) workspace: Option<crate::vci::CompiledInputs>,
     pub(super) live: Option<Box<live::Discovery>>,
 }
 
-fn fingerprint(files: &BTreeMap<String, Vec<u8>>) -> String {
-    let mut sha = Sha256::new();
-    for (name, data) in files {
-        sha.update((name.len() as u64).to_le_bytes());
-        sha.update(name.as_bytes());
-        sha.update(Sha256::digest(data));
-    }
-    crate::hash::hex_lower(&sha.finalize())
-}
-
 impl Stamp {
-    pub(super) fn new(root: PathBuf, files: &BTreeMap<String, Vec<u8>>) -> Self {
+    pub(super) fn new(root: PathBuf, inputs: selection::Inputs) -> Self {
         Self {
             root,
-            id: fingerprint(files),
+            id: inputs.saved_content_id(),
+            inputs,
+            workspace: None,
             live: None,
         }
     }
@@ -37,17 +35,20 @@ impl Stamp {
         self.live.is_some()
     }
 
-    pub(crate) fn verify(&self, start: Instant, full: bool) -> Result<()> {
+    pub(super) fn screens(&self, start: Instant) -> selection::ScreenReader<'_> {
+        self.inputs.screens(&self.root, start)
+    }
+
+    pub(crate) fn verify(&self, start: Instant, _full: bool) -> Result<()> {
+        if let Some(source) = &self.workspace {
+            source.verify()?;
+        }
         if let Some(discovery) = &self.live {
             discovery.verify(start).context(
                 "Cannot verify the original project and Saved devices. Read the HMI again.",
             )?;
         }
-        let current = snapshot(&self.root, start, full)?;
-        ensure!(
-            fingerprint(&current) == self.id,
-            "The selected compile changed. Read the HMI or inspect the Saved folder again."
-        );
+        self.inputs.verify(&self.root, start)?;
         check(start)
     }
 
@@ -55,27 +56,13 @@ impl Stamp {
         // Keep published bundles out of the TIA project when selecting
         // .../IM/HMI/I/<id>/Saved. A detached I/<id>/Saved copy has no
         // implied project above I.
-        let mut protected = self
-            .root
-            .ancestors()
-            .nth(2)
-            .context("Invalid Saved path.")?;
-        if let Some(hmi) = protected.parent()
-            && hmi
-                .file_name()
-                .is_some_and(|s| s.eq_ignore_ascii_case("HMI"))
-            && let Some(im) = hmi.parent()
-            && im.file_name().is_some_and(|s| s.eq_ignore_ascii_case("IM"))
-            && let Some(project) = im.parent()
-        {
-            protected = project;
-        }
+        let protected = selection::project_folder(&self.root).unwrap_or(&self.root);
         ensure!(
             !parent
                 .ancestors()
                 .any(|a| a.to_string_lossy().to_lowercase()
                     == protected.to_string_lossy().to_lowercase()),
-            "Choose a destination outside the compiled project."
+            "Choose a bundle destination outside the compiled project."
         );
         Ok(())
     }
@@ -132,87 +119,6 @@ impl Saved {
         self.software.as_deref()
     }
 
-    fn pairing_diagnostic(&self) -> (&'static str, &'static str) {
-        if self.stamp.is_live() {
-            (
-                "compiled-freshness-unverified",
-                "The Saved device matches the live project and HMI software. The compile may be older than the exported screens.",
-            )
-        } else {
-            (
-                "compiled-identity-user-confirmed",
-                "The VCI and Saved pair was confirmed by the user. Compile freshness is unverified.",
-            )
-        }
-    }
-
-    fn graphics(&self, bundle: &mut Bundle) -> Result<Value> {
-        let mut entries = Vec::new();
-        let mut used = HashSet::new();
-        let mut ordered: Vec<_> = self.images.iter().collect();
-        ordered.sort_by_key(|(id, image)| (image.name.is_some(), **id));
-        for (id, image) in ordered {
-            let format = if image.dimensions.is_some() {
-                "png"
-            } else {
-                "svg"
-            };
-            let stem = image
-                .name
-                .as_deref()
-                .filter(|n| {
-                    n.len() <= 96
-                        && n.bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                        && crate::vci::validate_path(n).is_ok()
-                })
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("graphic-{id}"));
-            let mut file = format!("graphics/{stem}.{format}");
-            let mut suffix = 1;
-            while !used.insert(file.to_ascii_lowercase()) {
-                file = format!("graphics/{stem}-{suffix}.{format}");
-                suffix += 1;
-            }
-            entries.push(
-                json!({"name":image.name,"id":id,"file":file,"format":format,
-                "width":image.dimensions.map(|d|d.0),"height":image.dimensions.map(|d|d.1),
-                "bytes":image.bytes.len(),"sha256":crate::hash::sha256_hex(&image.bytes)}),
-            );
-            ensure!(
-                bundle.files.insert(file, image.bytes.clone()).is_none(),
-                "Compiled graphic path collision."
-            );
-        }
-        let mut diagnostics = self
-            .report
-            .warnings
-            .iter()
-            .map(|message| {
-                json!({
-                    "code":"compiled-graphics","message":message
-                })
-            })
-            .collect::<Vec<_>>();
-        let (code, message) = self.pairing_diagnostic();
-        diagnostics.push(json!({"code":code,"message":message}));
-        let mut missing: Vec<_> = self
-            .identity
-            .names
-            .iter()
-            .filter(|(id, name)| !name.is_empty() && !self.images.contains_key(id))
-            .collect();
-        missing.sort_by_key(|(id, _)| **id);
-        for (id, name) in missing {
-            diagnostics.push(json!({"code":"unsupported-graphic","name":name,"id":id,
-                "message":format!("Graphic {name} has no supported neutral image.")}));
-        }
-        Ok(json!({
-            "source":{"kind":"compiled","device":self.report.device,"compiledAt":self.report.compiled_at,"tool":"Native RDF"},
-            "graphics":entries, "diagnostics":diagnostics
-        }))
-    }
-
     /// Keep a failed pair from falling back to an apparently successful
     /// screen-only bundle. Consume the provisional builder on every attempt.
     pub fn pair(
@@ -225,18 +131,19 @@ impl Saved {
             workspace.from_folder() && bundle.compiled.is_none(),
             "Only a fresh folder export supports offline pairing."
         );
-        ensure!(
-            confirmed,
-            "Confirm this exact pair separately with --confirm-unverified-compiled."
-        );
         bundle.check_workspace(workspace)?;
-        self.enrich(workspace, bundle)
+        self.enrich_pair(workspace, bundle, confirmed)
     }
 
-    pub(crate) fn enrich(
+    pub(crate) fn enrich(&self, workspace: &Workspace, bundle: Bundle) -> Result<(Bundle, Value)> {
+        self.enrich_pair(workspace, bundle, false)
+    }
+
+    fn enrich_pair(
         &self,
         workspace: &Workspace,
         mut bundle: Bundle,
+        confirmed: bool,
     ) -> Result<(Bundle, Value)> {
         let live = self.stamp.is_live();
         ensure!(
@@ -251,8 +158,7 @@ impl Saved {
                 .get("bundle.json")
                 .context("Missing bundle manifest")?,
         )?;
-        let mut overlap = false;
-        let mut devices = HashSet::new();
+        let mut selected = Vec::new();
         for path in array(&manifest["contents"]["screens"]) {
             let view: Value = serde_json::from_slice(
                 bundle
@@ -263,35 +169,58 @@ impl Saved {
             let source = view["sourcePath"]
                 .as_str()
                 .context("Missing selected source")?;
-            devices.insert(workspace.device_for_saved(source)?);
-            let name = view["name"].as_str().context("Missing screen name")?;
-            overlap |= self.identity.screen.values().any(|s| s == name);
+            selected.push(source.to_owned());
         }
-        ensure!(
-            devices.len() == 1,
-            "Select screens on exactly one VCI device."
-        );
-        let device = devices.into_iter().next().unwrap();
-        // The worker verifies panel software separately from its station-only path.
-        if !live
-            && let Some(software) = self.software()
-            && device != "."
-        {
+        let mut stamp = self.stamp.clone();
+        let freshness = if live {
+            let devices = selected
+                .iter()
+                .map(|source| workspace.device_for_saved(source))
+                .collect::<Result<HashSet<_>>>()?;
             ensure!(
-                device.rsplit('/').next() == Some(software),
-                "The Saved software and selected VCI device disagree."
+                devices.len() == 1,
+                "Choose screens from one VCI HMI device when including compiled graphics."
             );
-        }
-        ensure!(
-            live || overlap,
-            "The selected screens and Saved folder share no screen names."
-        );
-        let graphics = self.graphics(&mut bundle)?;
-        let mut warnings = self.report.warnings.clone();
-        let (pair_code, pair_message) = self.pairing_diagnostic();
-        warnings.push(pair_message.into());
-        let lists = lists::project(&self.files, &self.identity, &graphics, start, &mut warnings)?
-            .or_else(|| Some(json!({"schemaVersion":"0.4","textLists":{},"graphicLists":{}})));
+            "unverified"
+        } else {
+            let inputs = workspace.compiled_inputs(&selected)?;
+            ensure!(
+                self.identity
+                    .screen
+                    .values()
+                    .any(|name| inputs.names.contains(name)),
+                "The VCI workspace and selected Saved folder have no matching screen names."
+            );
+            // Offline folder names cannot establish or contradict an HMI's identity.
+            ensure!(
+                confirmed,
+                "The selected VCI workspace and Saved folder share screen names, but their project and device identity cannot be verified. Confirm this exact pair separately to include compiled graphics."
+            );
+            let label = match self
+                .report
+                .compiled_at
+                .as_deref()
+                .and_then(|s| s.parse::<jiff::Timestamp>().ok())
+            {
+                None => "unverified",
+                Some(time) if time < jiff::Timestamp::try_from(inputs.exported_at)? => "stale",
+                Some(_) => "current",
+            };
+            stamp.workspace = Some(inputs);
+            label
+        };
+        let screens = workspace.compiled_screens(&selected)?;
+        let export = self.graphics(&mut bundle, freshness, &screens, start)?;
+        let graphics = export.index;
+        let mut list_warnings = Vec::new();
+        let lists = lists::project(
+            &self.files,
+            &self.identity,
+            &graphics,
+            start,
+            &mut list_warnings,
+        )?
+        .or_else(|| Some(json!({"schemaVersion":"0.4","textLists":{},"graphicLists":{}})));
         let mut languages = array(&manifest["languages"]).to_vec();
         if let Some(lists) = &lists {
             for list in lists["textLists"]
@@ -313,7 +242,7 @@ impl Saved {
             (
                 "graphics",
                 "graphics/index.json",
-                (!self.images.is_empty()).then_some(&graphics),
+                (!export.omit).then_some(&graphics),
             ),
             ("lists", "lists/index.json", lists.as_ref()),
         ] {
@@ -331,16 +260,26 @@ impl Saved {
         bundle
             .files
             .insert("bundle.json".into(), json_bytes(&manifest)?);
+        let written = array(&graphics["graphics"]).len();
+        let named = array(&graphics["graphics"])
+            .iter()
+            .filter(|entry| entry["name"].is_string())
+            .count();
         let report = json!({
-            "identity":if live { "verified" } else { "user-confirmed" },"freshness":"unverified","savedContentId":self.stamp.id,
-            "written":self.images.len(),"skipped":self.report.skipped,
-            "named":self.images.values().filter(|i|i.name.is_some()).count(),
-            "unnamed":self.images.values().filter(|i|i.name.is_none()).count(),
-            "diagnostics":warnings.len(),
+            "written":written,
+            "named":named,
+            "unnamed":written - named,
+            "skipped":self.report.skipped + self.images.len() - written,
+            "diagnostics":array(&graphics["diagnostics"]).len(),
+            "truncated":false,
             "lists":lists.as_ref().map(|l|json!({
                 "textLists":l["textLists"].as_object().map_or(0,|m|m.len()),
-                "graphicLists":l["graphicLists"].as_object().map_or(0,|m|m.len())
-            }))
+                "graphicLists":l["graphicLists"].as_object().map_or(0,|m|m.len()),
+                "diagnostics":list_warnings.len()
+            })),
+            "identity":if live { "verified" } else { "user-confirmed" },
+            "freshness":freshness,
+            "savedContentId":self.stamp.id
         });
         let path = manifest["contents"]["inventory"]
             .as_str()
@@ -352,7 +291,7 @@ impl Saved {
         resources["languages"] = manifest["languages"].clone();
         for row in resources["categories"].as_array_mut().into_iter().flatten() {
             let (count, files) = match row["kind"].as_str() {
-                Some("Project graphics") => (self.images.len(), "graphics/index.json"),
+                Some("Project graphics") => (written, "graphics/index.json"),
                 Some("Text lists") => (
                     report["lists"]["textLists"].as_u64().unwrap_or(0) as usize,
                     "lists/index.json",
@@ -382,32 +321,38 @@ impl Saved {
             .as_array_mut()
             .context("Invalid inventory diagnostics")?;
         diagnostics.retain(|d| d["code"] != "resource-list-unavailable");
-        diagnostics.extend(warnings.iter().map(|message| {
-            let code = if message == UNREADABLE_GRAPHICS {
-                "graphic-library-unavailable"
-            } else if message == pair_message {
-                pair_code
-            } else {
-                "compiled-resource"
-            };
-            json!({"code":code,"path":"graphics/index.json","message":message})
+        diagnostics.extend(list_warnings.iter().map(|message| {
+            json!({"code":"compiled-resource","path":"lists/index.json","message":message})
         }));
+        diagnostics.extend(export.inventory_diagnostics);
         bundle.files.insert(path.into(), json_bytes(&inventory)?);
         // Attach compiled definitions after indexing project graphics and lists.
-        plates::project(
+        let plate_gaps = match plates::project(
             &self.files,
             &self.identity,
             &graphics,
             lists.as_ref(),
             &mut bundle,
             start,
-        )?;
+        ) {
+            Ok(()) => Vec::new(),
+            Err(error) => error.downcast::<super::dependencies::Incomplete>()?.0,
+        };
         bundle.check_entries()?;
-        let doc = Document::from_files(bundle.files)?;
-        super::dependencies::check(&doc)?;
+        let mut doc = Document::from_files(bundle.files)?;
+        super::dependencies::check(
+            &mut doc,
+            &workspace.catalog(),
+            self.identity.system,
+            bundle.registry.as_ref().map_or(&[][..], |r| r.evidence()),
+            &self.stamp.id,
+            lists.as_ref().filter(|_| list_warnings.is_empty()),
+            plate_gaps,
+        )?;
         bundle.files = doc.files;
-        self.stamp.verify(start, true)?;
-        bundle.compiled = Some(self.stamp.clone());
+        bundle.check_entries()?;
+        stamp.verify(start, true)?;
+        bundle.compiled = Some(stamp);
         Ok((bundle, report))
     }
 }

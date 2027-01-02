@@ -1,4 +1,4 @@
-use super::{Workspace, screen_root};
+use super::{Workspace, ordinal, screen_root};
 use crate::projection;
 use anyhow::{Result, bail, ensure};
 use serde::Serialize;
@@ -9,8 +9,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 pub(super) struct Screen {
     path: String,
     name: String,
-    dependencies: BTreeSet<Dependency>,
-    pub(super) diagnostics: BTreeSet<String>,
+    dependencies: Vec<Dependency>,
+    pub(super) diagnostics: Vec<String>,
 }
 
 #[derive(Serialize, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,8 +48,8 @@ pub(super) fn resolve(ws: &Workspace) -> BTreeMap<String, Screen> {
                 Screen {
                     path: path.clone(),
                     name: name.into(),
-                    dependencies: BTreeSet::new(),
-                    diagnostics: BTreeSet::new(),
+                    dependencies: Vec::new(),
+                    diagnostics: Vec::new(),
                 },
             );
         }
@@ -65,15 +65,17 @@ pub(super) fn resolve(ws: &Workspace) -> BTreeMap<String, Screen> {
             references.extend(projection::script_targets(&text));
         }
 
+        let mut diagnostics = BTreeSet::new();
+        let mut dependencies = BTreeSet::new();
         for (target, reason) in references {
             let Some(name) = target else {
-                screen.diagnostics.insert(format!(
+                diagnostics.insert(format!(
                     "{reason} target is computed or unsupported. Select the target screen manually."
                 ));
                 continue;
             };
             let Some(candidates) = by_scope.get(&(&package.scope, name.to_lowercase())) else {
-                screen.diagnostics.insert(format!(
+                diagnostics.insert(format!(
                     "{reason} target “{name}” was not found in the source device or folder."
                 ));
                 continue;
@@ -86,19 +88,25 @@ pub(super) fn resolve(ws: &Workspace) -> BTreeMap<String, Screen> {
                 (Some((_, path)), None) => *path,
                 (None, _) if candidates.len() == 1 => candidates[0].1,
                 _ => {
-                    screen.diagnostics.insert(format!(
+                    diagnostics.insert(format!(
                         "{reason} target “{name}” is ambiguous. Select the target screen manually."
                     ));
                     continue;
                 }
             };
             if path != dependency {
-                screen.dependencies.insert(Dependency {
+                dependencies.insert(Dependency {
                     path: dependency.clone(),
                     reason,
                 });
             }
         }
+        screen.diagnostics.extend(diagnostics);
+        screen.diagnostics.sort_unstable_by(|a, b| ordinal(a, b));
+        screen.dependencies.extend(dependencies);
+        screen.dependencies.sort_unstable_by(|a, b| {
+            ordinal(&a.path, &b.path).then_with(|| a.reason.cmp(b.reason))
+        });
     }
     screens
 }
@@ -125,6 +133,12 @@ fn windows(node: &Value, out: &mut Vec<(Option<String>, &'static str)>) {
 }
 
 impl Workspace {
+    pub(super) fn ordered_screen_paths(&self) -> Vec<String> {
+        let mut paths: Vec<_> = self.screens.keys().cloned().collect();
+        paths.sort_unstable_by(|a, b| ordinal(a, b));
+        paths
+    }
+
     pub fn plan(&self, selected: &[String], excluded: &[String]) -> Result<Value> {
         Ok(json!({"screens": self.select(selected, excluded)?}))
     }
@@ -134,16 +148,17 @@ impl Workspace {
             !value.trim().is_empty(),
             "Choose a screen name or a workspace-relative screen path."
         );
-        let key = value.to_lowercase();
-        if let Some(path) = self.paths.get(&key.replace('\\', "/"))
+        let requested = value.replace('\\', "/");
+        if let Some(path) = self.paths.get(&requested.to_lowercase())
             && self.packages.contains_key(path)
         {
             return self.screens.get(path).ok_or_else(|| {
                 anyhow::anyhow!(
-                    "The selected screen '{path}' is invalid. See the workspace diagnostics."
+                    "The selected screen '{requested}' is invalid. See the workspace diagnostics."
                 )
             });
         }
+        let key = value.to_lowercase();
         let mut matches = self
             .screens
             .values()
@@ -165,10 +180,6 @@ impl Workspace {
         selected: &[String],
         excluded: &[String],
     ) -> Result<Vec<Selected<'_>>> {
-        let excluded = excluded
-            .iter()
-            .map(|name| Ok(self.lookup(name)?.path.as_str()))
-            .collect::<Result<HashSet<_>>>()?;
         let mut order = vec![];
         let mut positions = HashMap::new();
         for name in selected {
@@ -183,6 +194,12 @@ impl Workspace {
                 });
             }
         }
+        // Resolve all explicit arguments first so the first invalid selection
+        // takes precedence over any invalid exclusions, as in the desktop.
+        let excluded = excluded
+            .iter()
+            .map(|name| Ok(self.lookup(name)?.path.as_str()))
+            .collect::<Result<HashSet<_>>>()?;
         // Breadth first, one record per path. Explicit choices override exclusions.
         let mut pos = 0;
         while pos < order.len() {

@@ -215,7 +215,7 @@ impl Capture<'_, '_> {
                     ensure!(r.byte()? == 7, "Unsupported list reference.");
                     let (system, owner, element) = (r.word()?, r.id()?, r.id()?);
                     ensure!(
-                        system == 1 || system == self.source.identity.system,
+                        system == self.source.identity.system,
                         "Unexpected list system."
                     );
                     let graphic = key.to_ascii_lowercase().ends_with("graphic");

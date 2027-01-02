@@ -173,7 +173,7 @@ fn nested_part_links_require_both_verified_declarations_and_direct_local_ownersh
         "localTags":[{"$type":"VCS20LocalSimpleTag","name":"Enabled","objectId":1,"dataType":"ChromDataType_Bool"}]
     });
     let check = |outer: &Value, inner: &Value| {
-        parts::Interfaces::read(outer)?.check(12, &parts::Interfaces::read(inner)?.ports)
+        parts::Interfaces::read(outer)?.check("12", &parts::Interfaces::read(inner)?.ports)
     };
     check(&parent, &child)?;
     for defect in [
@@ -189,6 +189,12 @@ fn nested_part_links_require_both_verified_declarations_and_direct_local_ownersh
         "wrong-tag-type",
         "external-tag",
         "array-tag",
+        "malformed-dynamics",
+        "container-part",
+        "ambiguous-owner",
+        "ambiguous-local",
+        "missing-local-id",
+        "negative-local-id",
     ] {
         let mut outer = parent.clone();
         let mut inner = child.clone();
@@ -200,6 +206,27 @@ fn nested_part_links_require_both_verified_declarations_and_direct_local_ownersh
                     json!(12)
             }
             "missing-source" => outer["interface"] = json!([]),
+            "malformed-dynamics" => part["dynamics"] = json!([]),
+            "container-part" => part["parts"][0]["type"] = json!("HmiFaceplateContainer"),
+            "ambiguous-owner" => {
+                let owners = outer["faceplate"]["parts"].as_array_mut().unwrap();
+                owners.push(json!({"type":"HmiOtherPart","elementId":11}));
+            }
+            "ambiguous-local" => {
+                let locals = outer["localTags"].as_array_mut().unwrap();
+                locals.push(locals[0].clone());
+            }
+            "missing-local-id" => {
+                ports[1].as_object_mut().unwrap().remove("localTag");
+                inner["localTags"][0]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("objectId");
+            }
+            "negative-local-id" => {
+                ports[1]["localTag"] = json!(-1);
+                inner["localTags"][0]["objectId"] = json!(-1);
+            }
             "missing-target" => {
                 ports.remove(0);
             }

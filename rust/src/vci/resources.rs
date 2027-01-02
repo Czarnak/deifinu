@@ -1,15 +1,15 @@
-use super::{Diagnostic, Workspace, catalog::Selected, parent, visit};
+use super::{Diagnostic, Workspace, catalog::Selected, ordinal, parent, visit};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::LazyLock;
 
 #[derive(Default)]
 pub(super) struct Resources<'a> {
-    pub(super) paths: BTreeSet<&'a str>,
+    pub(super) paths: HashSet<&'a str>,
     pub(super) languages: BTreeSet<String>,
     categories: Vec<Value>,
-    issues: BTreeMap<(&'static str, &'static str, String), usize>,
+    issues: HashMap<(&'static str, &'static str, String), usize>,
     devices: HashSet<&'a str>,
 }
 
@@ -133,6 +133,7 @@ impl<'a> Resources<'a> {
             }
         }
 
+        types.sort_unstable_by(|(a, _), (b, _)| ordinal(a, b));
         let mut files: Vec<_> = types.iter().map(|(path, _)| *path).collect();
         let mut count = 0;
         let mut partial = false;
@@ -228,7 +229,13 @@ impl<'a> Resources<'a> {
 
     pub(super) fn report(&self, diagnostics: &mut Vec<Diagnostic>) -> Value {
         let mut issues = vec![];
-        for ((kind, status, reference), count) in &self.issues {
+        let mut ordered: Vec<_> = self.issues.iter().collect();
+        ordered.sort_unstable_by(|(a, _), (b, _)| {
+            ordinal(a.0, b.0)
+                .then_with(|| ordinal(a.1, b.1))
+                .then_with(|| ordinal(&a.2, &b.2))
+        });
+        for ((kind, status, reference), count) in ordered {
             if *kind == "Resource list" {
                 diagnostics.push(Diagnostic::new(
                     "resource-list-unavailable",

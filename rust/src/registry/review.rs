@@ -15,6 +15,7 @@ pub struct CaptureReview {
     saved_types: Option<Vec<String>>,
     candidates: Vec<Value>,
     diagnostics: Vec<Value>,
+    evidence: Vec<Value>,
 }
 
 impl CaptureReview {
@@ -159,6 +160,7 @@ impl Registry {
             "The registry and capture must use separate folders."
         );
         let mut digest = Sha256::new();
+        let mut evidence = Vec::new();
         let (entries, diagnostics) = if let Some(types) = types {
             let saved = crate::rdf::Saved::open(&source)?;
             let ancestor = self
@@ -173,7 +175,7 @@ impl Registry {
             canonical::block(&mut digest, &serde_json::to_vec(types)?);
             canonical::block(&mut digest, source.as_os_str().as_encoded_bytes());
             canonical::block(&mut digest, self.root.as_os_str().as_encoded_bytes());
-            package::from_saved(&saved, types)?
+            package::from_saved(&saved, types, &mut evidence)?
         } else {
             package::capture(&source)?
         };
@@ -184,6 +186,7 @@ impl Registry {
             .collect();
         canonical::block(&mut digest, &serde_json::to_vec(&self.index)?);
         canonical::block(&mut digest, &serde_json::to_vec(&diagnostics)?);
+        canonical::block(&mut digest, &crate::wire::bytes(&evidence)?);
         let mut candidates = Vec::new();
         for entry in &entries {
             // Semantic content hashes intentionally omit original source and
@@ -223,6 +226,7 @@ impl Registry {
                 saved_types: types.map(<[String]>::to_vec),
                 candidates,
                 diagnostics,
+                evidence,
             },
             entries,
         ))
@@ -244,7 +248,7 @@ impl Registry {
             "The capture or registry changed. Review the capture again."
         );
         current.recover()?;
-        let result = current.import(entries, fresh.diagnostics)?;
+        let result = current.import(entries, fresh.diagnostics, fresh.evidence)?;
         *self = current;
         Ok(result)
     }

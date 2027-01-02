@@ -1,6 +1,5 @@
-//! Saved definitions fill unresolved VCI tokens and verify nested links. Decode every
-//! reachable child before publishing a root. Never fill in missing children by
-//! name from a different source or change a registry decision.
+//! Decode Saved captures for review. Published bundles only use selections
+//! from the same immutable registry snapshot for roots and nested entries.
 use super::*;
 use crate::bundle::{ResourceLists, array};
 use anyhow::bail;
@@ -139,11 +138,6 @@ struct Package {
 }
 struct Graph<'a> {
     source: Source<'a>,
-    // A materialized registry definition keeps its original path and bytes.
-    // Unmaterialized choices still constrain every transitive child.
-    pinned: Option<&'a BTreeMap<String, Option<String>>>,
-    existing: HashMap<&'a str, &'a Value>,
-    output: Option<&'a Files>,
     ids: HashMap<&'a str, u32>,
     // None marks a failed or active entry. Repeated edges cannot cause
     // exponential work and cycles cannot resolve to a partially read capture.
@@ -163,9 +157,6 @@ impl<'a> Graph<'a> {
         ids.retain(|name, _| !duplicates.contains(name));
         Self {
             source,
-            pinned: None,
-            existing: HashMap::new(),
-            output: None,
             ids,
             packages: BTreeMap::new(),
             remaining: 64 * MIB,
@@ -185,9 +176,10 @@ impl<'a> Graph<'a> {
             );
             return Ok(());
         }
-        let id = *self.ids.get(token).context(
-            "Unidentified or ambiguous compiled faceplate, or existing registry choice.",
-        )?;
+        let id = *self
+            .ids
+            .get(token)
+            .context("Unidentified or ambiguous compiled faceplate.")?;
         ensure!(
             token.len() <= 1024 && self.packages.len() < 1024,
             "Compiled faceplate count or name exceeds the limit."
@@ -224,40 +216,7 @@ impl<'a> Graph<'a> {
             .checked_sub(link_budget + bytes.len() + assets.values().map(Vec::len).sum::<usize>())
             .context("Combined faceplate size exceeds the limit.")?;
         let hash = crate::registry::content_hash(&bytes, &assets)?;
-        if let Some(choice) = self.pinned.and_then(|pins| pins.get(token)) {
-            ensure!(
-                choice.as_ref() == Some(&hash),
-                "A registry conflict or different selected variant prevents this Saved link."
-            );
-        }
-        let (mut metadata, files) = if let Some(&prior) = self.existing.get(token) {
-            let path = prior["path"]
-                .as_str()
-                .context("Missing registry package path.")?;
-            let dir = path
-                .strip_suffix("definition.json")
-                .context("Invalid registry package path.")?;
-            let output = self.output.context("Missing registry package files.")?;
-            let expected = array(&prior["files"])
-                .iter()
-                .filter_map(Value::as_str)
-                .collect::<HashSet<_>>();
-            // Match source bytes in addition to the semantic hash. Preserve
-            // existing choices, including package-local graphics, unchanged.
-            ensure!(
-                prior["contentHash"] == hash
-                    && prior["type"] == definition["type"]
-                    && prior["version"] == definition["version"]
-                    && output.get(path) == Some(&bytes)
-                    && expected.len() == assets.len()
-                    && assets.iter().all(|(name, data)| {
-                        let path = format!("{dir}{name}");
-                        expected.contains(path.as_str()) && output.get(&path) == Some(data)
-                    }),
-                "The registry definition or graphics differ from this Saved capture."
-            );
-            (prior.clone(), Files::new())
-        } else {
+        let (mut metadata, files) = {
             let folder = format!("faceplates/rdf-{id}/{hash}");
             let path = format!("{folder}/definition.json");
             let mut files = assets
@@ -281,7 +240,7 @@ impl<'a> Graph<'a> {
             let child = self.packages[&child]
                 .as_ref()
                 .context("Invalid compiled child faceplate.")?;
-            interfaces.check(item, &child.ports)?;
+            interfaces.check(&item.to_string(), &child.ports)?;
             height = height.max(child.depth + 1);
             let data = &child.metadata;
             links.push(json!({
@@ -289,10 +248,6 @@ impl<'a> Graph<'a> {
                 "containedType":data["containedType"],"path":data["path"],"contentHash":data["contentHash"]
             }));
         }
-        ensure!(
-            metadata.get("children").is_none() || array(&metadata["children"]) == links,
-            "Existing child links disagree with the Saved capture."
-        );
         if !links.is_empty() {
             metadata["children"] = Value::Array(links);
         }
@@ -327,208 +282,443 @@ impl<'a> Graph<'a> {
     }
 }
 
-fn visit(node: &mut Value, action: &mut impl FnMut(&mut Value)) {
-    if node["faceplateType"].is_string() {
-        action(node)
-    }
-    if let Some(children) = node["children"].as_array_mut() {
-        for child in children {
-            visit(child, action);
-        }
+// Plan only from the selected registry snapshot. Saved bytes supply resources
+// and capture evidence, never a substitute for an unselected definition.
+struct RegistryPlan<'a> {
+    bundle: &'a crate::vci::Bundle,
+    entries: &'a mut Vec<Value>,
+    positions: HashMap<String, usize>,
+    complete: HashMap<String, (parts::Ports, usize)>,
+    visiting: HashSet<String>,
+    staged: Files,
+    remaining: usize,
+    start: Instant,
+}
+
+#[derive(Debug)]
+struct InvalidPart;
+
+impl std::fmt::Display for InvalidPart {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("A named faceplate part uses behavior that the viewer cannot replay.")
     }
 }
 
+impl RegistryPlan<'_> {
+    fn index(&mut self, token: &str) -> Result<usize> {
+        use crate::vci::{Registry as _, Resolution};
+        let pin = self
+            .bundle
+            .registry_pins
+            .get(token)
+            .and_then(Option::as_ref)
+            .with_context(|| format!("Nested faceplate '{token}' is missing or ambiguous."))?;
+        let registry = self
+            .bundle
+            .registry
+            .as_ref()
+            .context("Missing faceplate registry.")?;
+        let Resolution::Resolved {
+            mut metadata,
+            files,
+            ..
+        } = registry.resolve(token)?
+        else {
+            bail!("Nested faceplate '{token}' is missing or ambiguous.");
+        };
+        ensure!(
+            metadata["contentHash"] == *pin && metadata["containedType"] == token,
+            "The nested faceplate selection is inconsistent."
+        );
+        if let Some(&index) = self.positions.get(token) {
+            ensure!(
+                self.entries[index]["contentHash"] == *pin,
+                "Mismatched registry selection."
+            );
+            return Ok(index);
+        }
+        let index = self.entries.len();
+        let folder = format!("faceplates/{:04}/{pin}", index + 1);
+        let mut assets = Vec::new();
+        for (relative, bytes) in files {
+            self.remaining = self
+                .remaining
+                .checked_sub(bytes.len())
+                .context("Combined faceplate size exceeds the limit.")?;
+            let path = format!("{folder}/{relative}");
+            if relative.starts_with("graphics/") {
+                assets.push(path.clone());
+            } else {
+                ensure!(relative == "definition.json", "Unexpected registry file.");
+            }
+            ensure!(
+                self.staged.insert(path, bytes).is_none(),
+                "Faceplate registry path collision."
+            );
+        }
+        metadata["path"] = json!(format!("{folder}/definition.json"));
+        metadata["files"] = json!(assets);
+        self.entries.push(metadata);
+        self.positions.insert(token.to_owned(), index);
+        Ok(index)
+    }
+
+    fn visit(&mut self, token: &str, depth: usize) -> Result<()> {
+        check(self.start)?;
+        if let Some((_, height)) = self.complete.get(token) {
+            ensure!(
+                depth + height <= 8,
+                "A nested faceplate chain exceeds the supported depth."
+            );
+            return Ok(());
+        }
+        ensure!(
+            depth < 8 && self.visiting.insert(token.to_owned()),
+            "A nested faceplate chain is cyclic or exceeds the supported depth."
+        );
+        let index = self.index(token)?;
+        let path = self.entries[index]["path"]
+            .as_str()
+            .context("Missing faceplate path.")?;
+        let bytes = self
+            .staged
+            .get(path)
+            .context("The faceplate definition is missing.")?;
+        let definition: Value = serde_json::from_slice(bytes)?;
+        crate::bundle::validate_faceplate(&definition)?;
+        let interfaces = parts::Interfaces::read(&definition).context(InvalidPart)?;
+        let items = array(&definition["screenItems"]);
+        let mut ids = HashSet::new();
+        let mut duplicates = HashSet::new();
+        for item in items {
+            if let Some(id) = item_id(item)
+                && !ids.insert(id.clone())
+            {
+                duplicates.insert(id);
+            }
+        }
+        let mut links = Vec::new();
+        let mut height = 1;
+        for item in items
+            .iter()
+            .filter(|item| item["type"] == "HmiFaceplateContainer")
+        {
+            let id = item_id(item)
+                .filter(|id| !id.is_empty() && !duplicates.contains(id))
+                .context("A nested container requires a unique element ID.")?;
+            let child = item["properties"]["ContainedType"]
+                .as_str()
+                .filter(|name| !name.trim().is_empty())
+                .context("A nested container requires an exact compiled type and version.")?;
+            self.visit(child, depth + 1)?;
+            let (ports, child_height) = &self.complete[child];
+            interfaces.check(&id, ports).context(InvalidPart)?;
+            height = height.max(child_height + 1);
+            let entry = &self.entries[self.positions[child]];
+            self.remaining = self
+                .remaining
+                .checked_sub(2048 + child.len() * 4)
+                .context("Nested faceplate links exceed the size limit.")?;
+            links.push(json!({
+                "itemId":id,"type":entry["type"],"version":entry["version"],
+                "containedType":child,"contentHash":entry["contentHash"],"path":entry["path"]
+            }));
+        }
+        if !links.is_empty() {
+            self.entries[index]["children"] = Value::Array(links);
+        }
+        self.visiting.remove(token);
+        self.complete
+            .insert(token.to_owned(), (interfaces.ports, height));
+        Ok(())
+    }
+
+    // Links are shared across the bundle, but the first placement of a
+    // definition on each screen owns its missing-asset diagnostics.
+    fn check_graphics(
+        &self,
+        token: &str,
+        path: &str,
+        location: &str,
+        visited: &mut HashSet<String>,
+        gaps: &mut std::collections::BTreeSet<(String, &'static str, String)>,
+    ) -> Result<()> {
+        let entry = &self.entries[self.positions[token]];
+        let hash = entry["contentHash"]
+            .as_str()
+            .context("Missing registry hash.")?;
+        if !visited.insert(hash.to_owned()) {
+            return Ok(());
+        }
+        let registry = self
+            .bundle
+            .registry
+            .as_ref()
+            .context("Missing faceplate registry.")?;
+        for asset in registry.missing_graphics(hash) {
+            gaps.insert((
+                path.to_owned(),
+                "required-graphic",
+                format!("{location}: Faceplate asset '{asset}' is unavailable."),
+            ));
+        }
+        for child in array(&entry["children"]) {
+            let id = child["itemId"]
+                .as_str()
+                .context("Missing nested item ID.")?;
+            let token = child["containedType"]
+                .as_str()
+                .context("Missing nested faceplate type.")?;
+            self.check_graphics(
+                token,
+                path,
+                &format!("{location}/{id}/{token}"),
+                visited,
+                gaps,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn item_id(item: &Value) -> Option<String> {
+    match &item["elementId"] {
+        Value::String(id) => Some(id.clone()),
+        Value::Number(id) => id
+            .as_i64()
+            .filter(|id| id.unsigned_abs() <= 9_007_199_254_740_991)
+            .map(|id| id.to_string()),
+        _ => None,
+    }
+}
+
+fn relink(node: &mut Value, paths: &HashMap<&str, &str>) -> bool {
+    let mut changed = false;
+    if let Some(path) = node["faceplate"]["path"]
+        .as_str()
+        .and_then(|path| paths.get(path))
+    {
+        node["faceplate"]["path"] = json!(path);
+        changed = true;
+    }
+    if let Some(children) = node["children"].as_array_mut() {
+        for child in children {
+            changed |= relink(child, paths);
+        }
+    }
+    changed
+}
+
 pub(super) fn project(
-    files: &Files,
-    identity: &identity::Identity,
-    graphics: &Value,
-    lists: Option<&Value>,
+    _files: &Files,
+    _identity: &identity::Identity,
+    _graphics: &Value,
+    _lists: Option<&Value>,
     bundle: &mut crate::vci::Bundle,
     start: Instant,
 ) -> Result<()> {
-    let output = &mut bundle.files;
     let read = |path: &str| -> Result<Value> {
         Ok(serde_json::from_slice(
-            output.get(path).context("Missing VCI projection.")?,
+            bundle.files.get(path).context("Missing VCI projection.")?,
         )?)
     };
     let mut manifest = read("bundle.json")?;
-    let inventory_path = manifest["contents"]["inventory"]
-        .as_str()
-        .context("Missing VCI inventory path.")?
-        .to_owned();
-    let mut inventory = read(&inventory_path)?;
-    let screens = manifest["contents"]["screens"]
-        .as_array()
-        .context("Missing screens.")?
-        .clone();
+    let screens = array(&manifest["contents"]["screens"]).to_vec();
+    let mut positions = HashMap::new();
     let mut blocked = HashSet::new();
-    let refs = manifest["contents"]["faceplates"]
+    let entries = manifest["contents"]["faceplates"]
         .as_array_mut()
         .context("Missing faceplate index.")?;
-    let mut existing = HashMap::new();
-    let mut positions = HashMap::new();
-    for (index, entry) in refs.iter().enumerate() {
-        if let Some(token) = entry["containedType"].as_str() {
-            if existing.insert(token, entry).is_some() {
-                blocked.insert(token.to_owned());
-            }
-            positions.insert(token.to_owned(), index);
+    for (index, entry) in entries.iter().enumerate() {
+        let token = entry["containedType"]
+            .as_str()
+            .context("Missing registry token.")?;
+        if positions.insert(token.to_owned(), index).is_some() {
+            blocked.insert(token.to_owned());
         }
     }
-    let mut requests = BTreeMap::new();
+    let mut requests = Vec::new();
+    let mut gaps = std::collections::BTreeSet::new();
+    let mut location_budget = 64 * MIB;
     for screen in &screens {
-        let path = screen.as_str().context("Missing screen path.")?;
-        let mut projection = read(path)?;
-        visit(&mut projection["root"], &mut |node| {
-            let token = node["faceplateType"].as_str().unwrap();
-            let status = &node["faceplate"]["status"];
-            if status == "resolved"
-                && existing.get(token).is_some_and(|entry| {
-                    entry["path"] == node["faceplate"]["path"]
-                        && entry["contentHash"] == node["faceplate"]["contentHash"]
-                })
-                || status == "missing" && !existing.contains_key(token)
-            {
-                requests.entry(token.to_owned()).or_insert(path);
-            } else {
-                blocked.insert(token.to_owned());
+        check(start)?;
+        let view = read(screen.as_str().context("Missing screen path.")?)?;
+        let path = view["sourcePath"]
+            .as_str()
+            .context("Missing screen source path.")?;
+        let mut stack = vec![(
+            &view["root"],
+            view["name"].as_str().unwrap_or_default().to_owned(),
+        )];
+        while let Some((node, location)) = stack.pop() {
+            // Reverse the stack push to preserve VCI encounter order.
+            for child in array(&node["children"]).iter().rev() {
+                let name = child["name"].as_str().unwrap_or_default();
+                location_budget = location_budget
+                    .checked_sub(location.len() + name.len() + 1)
+                    .context("Faceplate diagnostic locations exceed the size limit.")?;
+                stack.push((child, format!("{location}/{name}")));
             }
-        });
+            if node["objectType"] != "HmiFaceplateContainer" {
+                continue;
+            }
+            let token = node["faceplateType"].as_str().unwrap_or_default();
+            let link = &node["faceplate"];
+            if token.trim().is_empty()
+                || blocked.contains(token)
+                || link["status"] != "resolved"
+                || !positions.get(token).is_some_and(|&index| {
+                    let entry = &entries[index];
+                    entry["path"] == link["path"]
+                        && entry["contentHash"] == link["contentHash"]
+                        && bundle
+                            .registry_pins
+                            .get(token)
+                            .and_then(|pin| pin.as_deref())
+                            == entry["contentHash"].as_str()
+                })
+            {
+                gaps.insert((
+                    path.to_owned(),
+                    "required-faceplate",
+                    format!("{location}: Faceplate '{token}' is missing or ambiguous."),
+                ));
+            } else {
+                requests.push((token.to_owned(), path.to_owned(), location));
+            }
+        }
     }
-    if requests.is_empty() {
+    if requests.is_empty() && gaps.is_empty() {
         return Ok(());
     }
-    let mut images = HashMap::new();
-    for image in array(&graphics["graphics"]) {
-        let Some(id) = image["id"].as_u64().and_then(|v| u32::try_from(v).ok()) else {
-            continue;
-        };
-        let path = image["file"]
-            .as_str()
-            .context("Missing compiled graphic path.")?;
-        let format = image["format"]
-            .as_str()
-            .context("Missing compiled graphic type.")?;
-        ensure!(
-            matches!(format, "png" | "svg")
-                && images
-                    .insert(
-                        id,
-                        (
-                            format,
-                            output
-                                .get(path)
-                                .context("Missing compiled graphic.")?
-                                .as_slice()
-                        )
-                    )
-                    .is_none(),
-            "Invalid compiled graphic."
-        );
-    }
-    // A malformed text library prevents text-dependent definitions only.
-    let source = Source {
-        faceplates: faceplate_files(files),
-        identity,
-        graphics: images,
-        lists: ResourceLists::from(lists.cloned().unwrap_or_default()),
-        texts: lists::texts(files, start).ok(),
+
+    // The VCI-only pass numbered the roots without their children. Allocate
+    // fresh slots as we descend into each selected root, before its siblings.
+    let roots = std::mem::take(entries);
+    let mut plan = RegistryPlan {
+        bundle,
+        entries,
+        positions: HashMap::new(),
+        complete: HashMap::new(),
+        visiting: HashSet::new(),
+        staged: Files::new(),
+        remaining: 64 * MIB,
         start,
     };
-    let mut graph = Graph::new(source);
-    graph.ids.retain(|name, _| !blocked.contains(*name));
-    graph.existing = existing;
-    graph.pinned = Some(&bundle.registry_pins);
-    graph.output = Some(output);
-    let mut links = BTreeMap::new();
-    let diagnostics = inventory["diagnostics"]
-        .as_array_mut()
-        .context("Missing inventory diagnostics.")?;
-    for (token, path) in requests {
-        check(start)?;
-        match graph.load(&token, 0) {
-            Ok(()) => {
-                let entry = &graph.packages[&token]
-                    .as_ref()
-                    .context("Missing decoded root.")?
-                    .metadata;
-                let link = json!({"status":"resolved","path":entry["path"],"contentHash":entry["contentHash"]});
-                links.insert(token, link);
+    let mut visited = HashSet::new();
+    let mut screen_path = String::new();
+    for (token, path, location) in requests {
+        if path != screen_path {
+            visited.clear();
+            screen_path.clone_from(&path);
+        }
+        if let Err(error) = plan.visit(&token, 0) {
+            plan.visiting.clear();
+            if error.is::<InvalidPart>() {
+                gaps.insert((
+                    path,
+                    "required-faceplate-part",
+                    format!("{location}/{token}: {error}"),
+                ));
+            } else {
+                gaps.insert((
+                    path.clone(),
+                    "required-faceplate",
+                    format!("{location}: Faceplate '{token}' is missing or ambiguous."),
+                ));
+                gaps.insert((
+                    path,
+                    "required-faceplate-link",
+                    format!("{location}: {error}"),
+                ));
             }
-            Err(error) => {
-                let name = token.chars().take(128).collect::<String>();
-                let message = format!("Could not attach Saved faceplate '{name}': {error}");
-                diagnostics
-                    .push(json!({"code":"rdf-faceplate-invalid","path":path,"message":message}));
-            }
-        }
-    }
-    let mut entries = Vec::new();
-    for token in links.keys() {
-        graph.take(token, &mut entries)?;
-    }
-    drop(graph);
-    for package in entries {
-        for (code, message) in package.warnings {
-            diagnostics
-                .push(json!({"code":code,"path":package.metadata["path"],"message":message}));
-        }
-        for (path, bytes) in package.files {
-            ensure!(
-                output.insert(path, bytes).is_none(),
-                "Compiled definition path collision."
-            );
-        }
-        let token = package.metadata["containedType"]
-            .as_str()
-            .context("Missing compiled name.")?;
-        if let Some(index) = positions.get(token) {
-            refs[*index] = package.metadata;
         } else {
-            refs.push(package.metadata);
+            plan.check_graphics(
+                &token,
+                &path,
+                &format!("{location}/{token}"),
+                &mut visited,
+                &mut gaps,
+            )?;
         }
     }
-    diagnostics.retain(|d| {
-        d["code"] != "faceplate-missing"
-            || !d["message"]
+    if !gaps.is_empty() {
+        return Err(Incomplete(
+            gaps.into_iter()
+                .map(|(path, code, message)| json!({"code":code,"path":path,"message":message}))
+                .collect(),
+        )
+        .into());
+    }
+    let count = plan.entries.len();
+    let nested = plan
+        .entries
+        .iter()
+        .any(|entry| !array(&entry["children"]).is_empty());
+    if nested {
+        let old_files = roots
+            .iter()
+            .flat_map(|entry| {
+                std::iter::once(&entry["path"])
+                    .chain(array(&entry["files"]))
+                    .filter_map(Value::as_str)
+            })
+            .collect::<HashSet<_>>();
+        ensure!(
+            old_files.iter().all(|path| path.starts_with("faceplates/")),
+            "Invalid faceplate registry path."
+        );
+        let mut paths = HashMap::new();
+        for root in &roots {
+            let token = root["containedType"]
                 .as_str()
-                .and_then(|m| m.strip_prefix("Could not resolve faceplate '"))
-                .and_then(|m| m.split_once("'. "))
-                .is_some_and(|(token, _)| links.contains_key(token))
-    });
-    let mut count = 0u64;
-    if !links.is_empty() {
-        for screen in screens {
-            check(start)?;
-            let path = screen.as_str().context("Invalid screen path.")?;
-            let mut projection: Value = serde_json::from_slice(&output[path])?;
-            let before = count;
-            visit(&mut projection["root"], &mut |node| {
-                if node["faceplate"]["status"] == "missing"
-                    && let Some(link) = links.get(node["faceplateType"].as_str().unwrap())
-                {
-                    node["faceplate"] = link.clone();
-                    count += 1;
-                }
-            });
-            if before != count {
-                output.insert(path.to_owned(), json_bytes(&projection)?);
+                .context("Missing registry token.")?;
+            let index = plan
+                .positions
+                .get(token)
+                .context("Unreferenced registry root.")?;
+            let before = root["path"]
+                .as_str()
+                .context("Missing original faceplate path.")?;
+            let after = plan.entries[*index]["path"]
+                .as_str()
+                .context("Missing faceplate path.")?;
+            if before != after {
+                paths.insert(before, after);
             }
         }
+        let mut staged = plan.staged;
+        ensure!(
+            staged
+                .keys()
+                .all(|path| !bundle.files.contains_key(path) || old_files.contains(path.as_str())),
+            "Faceplate registry path collision."
+        );
+        if !paths.is_empty() {
+            for screen in &screens {
+                let path = screen.as_str().context("Missing screen path.")?;
+                let mut view = read(path)?;
+                if relink(&mut view["root"], &paths) {
+                    staged.insert(path.to_owned(), json_bytes(&view)?);
+                }
+            }
+        }
+        let inventory_path = manifest["contents"]["inventory"]
+            .as_str()
+            .context("Missing VCI inventory path.")?
+            .to_owned();
+        let mut inventory = read(&inventory_path)?;
+        inventory["faceplates"]["types"] = json!(count);
+        manifest["schemaVersion"] = json!("0.6");
+        let manifest = json_bytes(&manifest)?;
+        let inventory = json_bytes(&inventory)?;
+        check(start)?;
+        for path in old_files {
+            bundle.files.remove(path);
+        }
+        bundle.files.extend(staged);
+        bundle.files.insert(inventory_path, inventory);
+        bundle.files.insert("bundle.json".into(), manifest);
     }
-    let stats = &mut inventory["faceplates"];
-    stats["types"] = json!(refs.len());
-    stats["resolved"] = json!(stats["resolved"].as_u64().unwrap_or(0) + count);
-    stats["missing"] = json!(
-        stats["missing"]
-            .as_u64()
-            .unwrap_or(0)
-            .checked_sub(count)
-            .context("Unexpected faceplate inventory count.")?
-    );
-    manifest["schemaVersion"] = json!("0.6");
-    output.insert(inventory_path, json_bytes(&inventory)?);
-    output.insert("bundle.json".into(), json_bytes(&manifest)?);
-    check(start)
+    Ok(())
 }

@@ -1,5 +1,5 @@
-//! Bounded inspection of one Saved compile. The probe reads graphics only.
-//! Pairing reuses the same validation against a wider immutable snapshot.
+//! Bounded inspection of one Saved compile. Probes and paired exports
+//! inspect graphics and lists from the same pinned inputs.
 mod catalog;
 mod compiled;
 mod dependencies;
@@ -10,6 +10,7 @@ mod identity;
 mod lists;
 mod live;
 mod plates;
+mod selection;
 #[cfg(test)]
 mod tests;
 
@@ -26,8 +27,7 @@ const IDENTIFICATION: &str = "general/ChromIdentification.rdf";
 const STAMP: &str = "config/CompileTimestamp.txt";
 const MAIN: &str = "general/main.rdf";
 const MANIFEST: &str = "DownloadTask.xml";
-const UNREADABLE_GRAPHICS: &str =
-    "A compiled image library could not be read. Project graphics are unavailable.";
+const UNREADABLE_GRAPHICS: &str = "The selected compile's neutral image library is unreadable.";
 
 // The viewer limits each generated JSON file to 16 MiB. Count the escaped
 // representation while writing so a short RDF reference cannot cause a large
@@ -51,7 +51,7 @@ impl<W: std::io::Write> std::io::Write for JsonLimit<W> {
 
 fn json_bytes(value: &serde_json::Value) -> Result<Vec<u8>> {
     let mut bytes = vec![];
-    serde_json::to_writer(JsonLimit(16 * MIB, &mut bytes), value)?;
+    crate::wire::write(JsonLimit(16 * MIB, &mut bytes), value)?;
     Ok(bytes)
 }
 
@@ -61,7 +61,34 @@ pub struct Probe {
     pub compiled_at: Option<String>,
     pub images: usize,
     pub skipped: usize,
+    pub text_lists: usize,
+    pub graphic_lists: usize,
     pub warnings: Vec<String>,
+    pub warning_codes: Vec<&'static str>,
+    pub(super) warning_ids: Vec<Option<u32>>,
+    pub(super) neutral_ids: HashSet<u32>,
+}
+
+impl Probe {
+    fn warn(&mut self, code: &'static str, message: impl Into<String>) {
+        self.graphic_warning(code, message, None);
+    }
+
+    fn graphic_warning(&mut self, code: &'static str, message: impl Into<String>, id: Option<u32>) {
+        self.warning_codes.push(code);
+        self.warnings.push(message.into());
+        self.warning_ids.push(id);
+    }
+
+    /// The CLI prints DateTimeOffset's round-trip form with seven fractional
+    /// digits. The underlying value keeps its original precision.
+    pub fn compiled_at_display(&self) -> Option<String> {
+        let input = self.compiled_at.as_deref()?;
+        let (body, offset) = input.split_at_checked(input.len().checked_sub(6)?)?;
+        let (date, fraction) = body.split_once('.').unwrap_or((body, ""));
+        let digits = fraction.get(..7).unwrap_or(fraction);
+        Some(format!("{date}.{digits:0<7}{offset}"))
+    }
 }
 
 fn check(start: Instant) -> Result<()> {
@@ -73,30 +100,86 @@ fn check(start: Instant) -> Result<()> {
 }
 
 pub fn probe(saved: &Path) -> Result<Probe> {
-    Ok(read(saved, false, Instant::now())?.report)
+    let start = Instant::now();
+    let mut saved = read(saved, false, start)?;
+    filter_renderer_keys(&mut saved.report, &mut saved.images);
+    // List resolution needs graphic IDs and names, not a second copy of
+    // image payloads or an output workspace.
+    let entries: Vec<_> = saved
+        .images
+        .iter()
+        .map(|(id, image)| serde_json::json!({"id": id, "name": image.name}))
+        .collect();
+    let graphics = serde_json::json!({"graphics": entries});
+    let mut warnings = Vec::new();
+    if let Some(lists) = lists::project(
+        &saved.files,
+        &saved.identity,
+        &graphics,
+        start,
+        &mut warnings,
+    )? {
+        saved.report.text_lists = lists["textLists"].as_object().map_or(0, |m| m.len());
+        saved.report.graphic_lists = lists["graphicLists"].as_object().map_or(0, |m| m.len());
+    }
+    for warning in warnings {
+        saved.report.warn("compiled-resource", warning);
+    }
+    saved.stamp.verify(start, true)?;
+    Ok(saved.report)
 }
 
-fn read(saved: &Path, full: bool, start: Instant) -> Result<Saved> {
-    let saved = std::path::absolute(saved)?;
-    let parent = saved.parent().context("Expected I/<device>/Saved.")?;
-    let number = parent
-        .file_name()
-        .and_then(|n| n.to_str())
-        .context("Expected a device folder.")?;
-    ensure!(
-        saved
-            .file_name()
-            .is_some_and(|n| n.eq_ignore_ascii_case("Saved"))
-            && !number.is_empty()
-            && number.bytes().all(|b| b.is_ascii_digit())
-            && parent
-                .parent()
-                .and_then(Path::file_name)
-                .is_some_and(|n| n.eq_ignore_ascii_case("I")),
-        "Choose a compiled HMI device's I/<device>/Saved folder."
-    );
+fn compile_timestamp(data: &[u8]) -> Option<String> {
+    // StreamReader recognizes a BOM on the Saved compile timestamp. The
+    // invariant DateTimeOffset parser treats an omitted offset as UTC.
+    let text = if let Some(bytes) = data
+        .strip_prefix(&[0xff, 0xfe, 0, 0])
+        .or_else(|| data.strip_prefix(&[0, 0, 0xfe, 0xff]))
+    {
+        let decode = if data[0] == 0xff {
+            u32::from_le_bytes
+        } else {
+            u32::from_be_bytes
+        };
+        let (words, tail) = bytes.as_chunks::<4>();
+        if !tail.is_empty() {
+            return None;
+        }
+        words
+            .iter()
+            .map(|word| char::from_u32(decode(*word)))
+            .collect::<Option<String>>()?
+    } else if let Some(bytes) = data
+        .strip_prefix(&[0xff, 0xfe])
+        .or_else(|| data.strip_prefix(&[0xfe, 0xff]))
+    {
+        let decode = if data[0] == 0xff {
+            u16::from_le_bytes
+        } else {
+            u16::from_be_bytes
+        };
+        let (words, tail) = bytes.as_chunks::<2>();
+        if !tail.is_empty() {
+            return None;
+        }
+        String::from_utf16(&words.iter().copied().map(decode).collect::<Vec<_>>()).ok()?
+    } else {
+        std::str::from_utf8(data)
+            .ok()?
+            .trim_start_matches('\u{feff}')
+            .to_owned()
+    };
+    let text = text.trim();
+    crate::timestamps::parse_compile_time(text)
+        .or_else(|| crate::timestamps::parse_compile_time(&format!("{text}Z")))
+}
 
-    let files = snapshot(&saved, start, full)?;
+fn read(saved: &Path, capture_faceplates: bool, start: Instant) -> Result<Saved> {
+    let saved = std::path::absolute(saved)?;
+    let number = selection::device_number(&saved)?;
+    let mut capture = selection::Capture::default();
+    let inputs = selection::Inputs::capture(&saved, start, Some(&mut capture), capture_faceplates)?;
+    let files = capture.files;
     let mut identity = identity::identify(&files[IDENTIFICATION], start)?;
     let software = files
         .get(MANIFEST)
@@ -106,24 +189,32 @@ fn read(saved: &Path, full: bool, start: Instant) -> Result<Saved> {
     if let Some(main) = files.get(MAIN) {
         identity.system = identity::verify_main(main, software.as_deref(), start)?;
     }
-    let compiled_at = files.get(STAMP).and_then(|data| {
-        let text = std::str::from_utf8(data)
-            .ok()?
-            .trim_start_matches('\u{feff}')
-            .trim();
-        crate::timestamps::parse_compile_time(text)
-    });
+    let compiled_at = files.get(STAMP).and_then(|data| compile_timestamp(data));
     let mut report = Probe {
         device: format!("I/{number}"),
         compiled_at,
         images: 0,
         skipped: 0,
+        text_lists: 0,
+        graphic_lists: 0,
         warnings: vec![],
+        warning_codes: vec![],
+        warning_ids: vec![],
+        neutral_ids: HashSet::new(),
     };
     let mut images = BTreeMap::new();
-    inspect_images(&files, &identity, start, &mut report, &mut images, full)?;
-    let stamp = Stamp::new(saved.canonicalize()?, &files);
-    stamp.verify(start, full)?;
+    inspect_images(&capture.images, &identity, start, &mut report, &mut images)?;
+    if capture_faceplates {
+        filter_renderer_keys(&mut report, &mut images);
+    }
+    if selection::has_unsaved_context(&saved, start)? {
+        report.warn(
+            "unsaved-compile",
+            "The selected device may have an unsaved Context compile. Only Saved was used.",
+        );
+    }
+    let stamp = Stamp::new(saved.canonicalize()?, inputs);
+    stamp.verify(start, capture_faceplates)?;
     Ok(Saved {
         stamp,
         report,
@@ -134,95 +225,24 @@ fn read(saved: &Path, full: bool, start: Instant) -> Result<Saved> {
     })
 }
 
-fn unlinked(path: &Path) -> Result<()> {
-    for component in path.ancestors() {
-        let metadata = component.symlink_metadata()?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            ensure!(
-                metadata.file_attributes() & 0x400 == 0,
-                "RDF paths cannot contain reparse points."
-            );
-        }
-        ensure!(!metadata.is_symlink(), "RDF paths cannot contain links.");
+fn linked(metadata: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        metadata.file_attributes() & 0x400 != 0
     }
-    Ok(())
+    #[cfg(not(windows))]
+    metadata.is_symlink()
 }
 
-fn snapshot(saved: &Path, start: Instant, full: bool) -> Result<BTreeMap<String, Vec<u8>>> {
-    unlinked(saved)?;
-    let mut paths = vec![PathBuf::from(IDENTIFICATION)];
-    for optional in [MANIFEST, STAMP, MAIN] {
-        let path = saved.join(optional);
-        if path.try_exists()? {
-            paths.push(PathBuf::from(optional));
-        }
-    }
-    let graphics = saved.join("graphics");
-    if graphics.try_exists()? {
-        unlinked(&graphics)?;
-        let mut count = 0;
-        for entry in fs::read_dir(graphics)? {
-            check(start)?;
-            let file = entry?.file_name();
-            let lower = file.to_string_lossy().to_ascii_lowercase();
-            if lower.starts_with("imagelibrary_") && lower.ends_with(".rdf") {
-                count += 1;
-                ensure!(count <= 256, "Too many image libraries.");
-                paths.push(PathBuf::from("graphics").join(file));
-            }
-        }
-    }
-    if full {
-        for folder in ["general", "graphics", "faceplates"] {
-            let root = saved.join(folder);
-            if !root.try_exists()? {
-                continue;
-            }
-            unlinked(&root)?;
-            for entry in fs::read_dir(root)? {
-                check(start)?;
-                let name = entry?.file_name();
-                let lower = name.to_string_lossy().to_ascii_lowercase();
-                let include = match folder {
-                    "general" => {
-                        lower == "textlistlibrary.rdf" || lower.starts_with("textlibrary_")
-                    }
-                    "graphics" => lower == "graphiclistlibrary.rdf",
-                    _ => lower.starts_with("faceplate_"),
-                };
-                if include && lower.ends_with(".rdf") {
-                    ensure!(paths.len() < 8192, "Too many compiled resource files.");
-                    paths.push(PathBuf::from(folder).join(name));
-                }
-            }
-        }
-    }
-    let mut names = HashSet::new();
-    let mut files = BTreeMap::new();
-    let mut remaining = 128 * MIB;
-    for relative in paths {
-        let path = saved.join(&relative);
-        unlinked(&path)?;
-        let key = relative
-            .to_str()
-            .context("Invalid RDF file name.")?
-            .replace(std::path::MAIN_SEPARATOR, "/");
+fn unlinked(path: &Path) -> Result<()> {
+    for component in path.ancestors() {
         ensure!(
-            names.insert(key.to_ascii_lowercase()),
-            "Duplicate compiled resource path {key}"
+            !linked(&component.symlink_metadata()?),
+            "RDF paths cannot contain links or reparse points."
         );
-        let limit = match key.as_str() {
-            MANIFEST | MAIN => 2 * MIB,
-            STAMP => 128,
-            _ => 32 * MIB,
-        };
-        let bytes = read_input(&path, limit.min(remaining), start)?;
-        remaining -= bytes.len();
-        files.insert(key, bytes);
     }
-    Ok(files)
+    Ok(())
 }
 
 fn open_input(path: &Path, _project: bool) -> Result<fs::File> {
@@ -273,189 +293,240 @@ fn read_input(path: &Path, limit: usize, start: Instant) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
-fn image_catalog(data: &[u8], start: Instant) -> Result<(u32, catalog::Record<'_>)> {
+struct ImageEntry<'a> {
+    id: u32,
+    format: u32,
+    bytes: Option<&'a [u8]>,
+}
+
+struct ImageLibrary<'a> {
+    collection: u32,
+    locale: u32,
+    entries: Vec<ImageEntry<'a>>,
+}
+
+// Validate the entire table before publishing even one image or diagnostic.
+// A damaged later row invalidates the whole library, including earlier rows.
+fn parse_image_library(data: &[u8], start: Instant) -> Result<ImageLibrary<'_>> {
     let roots = catalog::roots(data, false, start)?;
     ensure!(roots.len() == 1, "Unexpected image library layout.");
-    Ok((roots[0].instance, roots[0].images()?))
+    let catalog = roots[0].images()?;
+    let mut images = catalog.payload();
+    ensure!(
+        images.word()? == 0x00086b03,
+        "Unsupported RDF image catalog layout."
+    );
+    let count = images.count(8192, 18)?;
+    let mut entries = Vec::with_capacity(count);
+    let mut ids = HashSet::new();
+    for _ in 0..count {
+        let mut row = images.frame()?;
+        let id = row.id()?;
+        ensure!(
+            id != 0 && ids.insert(id),
+            "Invalid or duplicate graphic identifier."
+        );
+        let format = row.word()?;
+        row.read(8)?;
+        let bytes = if row.byte()? == 0x15 {
+            let payload = row.bytes()?;
+            row.end()?;
+            Some(payload)
+        } else {
+            None
+        };
+        entries.push(ImageEntry { id, format, bytes });
+    }
+    images.end()?;
+    Ok(ImageLibrary {
+        collection: roots[0].instance,
+        locale: catalog.instance,
+        entries,
+    })
+}
+
+fn read_image_library(
+    input: &selection::ImageInput,
+    collection: u32,
+    start: Instant,
+) -> Result<Option<ImageLibrary<'_>>> {
+    let selection::ImageInput::Bytes(data) = input else {
+        return Ok(None);
+    };
+    let Ok(library) = parse_image_library(data, start) else {
+        // A timeout remains fatal even when the image library is optional.
+        check(start)?;
+        return Ok(None);
+    };
+    ensure!(
+        library.collection == collection,
+        "The image library belongs to a different graphic collection."
+    );
+    Ok(Some(library))
 }
 
 fn inspect_images(
-    files: &BTreeMap<String, Vec<u8>>,
+    libraries: &[(u32, selection::ImageInput)],
     identity: &identity::Identity,
     start: Instant,
     report: &mut Probe,
     collected: &mut BTreeMap<u32, compiled::Image>,
-    full: bool,
 ) -> Result<()> {
-    let mut locales = HashSet::new();
+    let neutral_file = libraries.iter().find(|(locale, _)| *locale == 127);
+    let (Some((_, data)), Some(collection)) = (neutral_file, identity.collection) else {
+        report.warn(
+            "graphic-library-unavailable",
+            "The selected compile has no uniquely identified neutral image library.",
+        );
+        return Ok(());
+    };
+    let Some(library) = read_image_library(data, collection, start)? else {
+        report.warn("graphic-library-unavailable", UNREADABLE_GRAPHICS);
+        return Ok(());
+    };
+    ensure!(
+        library.locale == 127,
+        "The neutral image library has a different locale ID."
+    );
     let mut neutral = HashSet::new();
-    let mut localized = HashSet::new();
-    let mut valid = HashSet::new();
     let mut expanded = 128 * MIB;
-    let mut unavailable = false;
-    for (name, data) in files {
-        let lower = name.to_ascii_lowercase();
-        let Some(locale) = lower
-            .strip_prefix("graphics/imagelibrary_")
-            .and_then(|s| s.strip_suffix(".rdf"))
-        else {
+    for ImageEntry { id, format, bytes } in library.entries {
+        check(start)?;
+        neutral.insert(id);
+        let limit = expanded.min(32 * MIB);
+        let image = match (format, bytes) {
+            (5, Some(png)) if png.len() <= limit => {
+                expanded -= png.len();
+                Ok(valid_png(png).then(|| compiled::Image::png(png)))
+            }
+            (5, Some(_)) => Err(anyhow::anyhow!("The image exceeds the {limit}-byte limit.")),
+            (6, Some(svg)) => {
+                decoded_svg(svg, &mut expanded).map(|payload| payload.map(compiled::Image::svg))
+            }
+            _ => {
+                report.graphic_warning(
+                    "unsupported-graphic",
+                    "The compiled graphic format or payload is unsupported.",
+                    Some(id),
+                );
+                continue;
+            }
+        };
+        match image {
+            Ok(Some(image)) => {
+                collected.insert(id, image);
+            }
+            Err(error) => report.graphic_warning("invalid-graphic", error.to_string(), Some(id)),
+            Ok(None) => report.graphic_warning(
+                "invalid-graphic",
+                if format == 5 {
+                    "The image does not have a valid PNG signature and IHDR chunk."
+                } else {
+                    "The SVG image is invalid."
+                },
+                Some(id),
+            ),
+        }
+    }
+
+    let mut locales = HashSet::from([127]);
+    let mut localized = HashSet::new();
+    let mut unknown_localized_ids = false;
+    for (locale, data) in libraries {
+        check(start)?;
+        if *locale == 127 {
+            continue;
+        }
+        let Some(library) = read_image_library(data, collection, start)? else {
+            report.warn(
+                "invalid-image-locale",
+                "A localized image library is unreadable.",
+            );
+            unknown_localized_ids = true;
             continue;
         };
         ensure!(
-            locale.bytes().all(|b| b.is_ascii_digit()),
-            "Invalid image library locale."
-        );
-        let locale = locale
-            .parse::<u32>()
-            .context("Invalid image library locale.")?;
-        ensure!(
-            locale > 0 && locale <= i32::MAX as u32 && locales.insert(locale),
-            "Invalid or duplicate image library locale."
-        );
-        // An unrelated unreadable library must not block a text-only export.
-        // Discard the whole image set, since a damaged locale may shadow any
-        // neutral entry. The graphics probe, identity and budget checks stay
-        // strict. Pairing separately checks the selection's dependencies.
-        let (collection, catalog) = match image_catalog(data, start) {
-            Ok(page) => page,
-            Err(_) if full => {
-                check(start)?;
-                unavailable = true;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        ensure!(
-            Some(collection) == identity.collection,
-            "Unexpected image library or graphic collection."
+            locales.insert(library.locale),
+            "Multiple image libraries use the same locale ID."
         );
         ensure!(
-            catalog.instance == locale,
-            "The image library locale does not match the file name."
+            library.locale == *locale,
+            "An image library header does not match the file's locale ID."
         );
-        let mut images = catalog.payload();
-        ensure!(
-            images.word()? == 0x00086b03,
-            "Unsupported RDF image catalog layout."
+        localized.extend(library.entries.into_iter().map(|entry| entry.id));
+    }
+    let mut localized_ids: Vec<_> = localized.iter().copied().collect();
+    localized_ids.sort_unstable();
+    for id in localized_ids {
+        report.graphic_warning(
+            "unsupported-image-locale",
+            "This graphic has unsupported localized data.",
+            Some(id),
         );
-        let mut ids = HashSet::new();
-        for _ in 0..images.count(8192, 18)? {
-            let mut row = images.frame()?;
-            let id = row.id()?;
-            ensure!(
-                id != 0 && ids.insert(id),
-                "Invalid or duplicate graphic identifier."
-            );
-            let format = row.word()?;
-            row.read(8)?;
-            let bytes = if row.byte()? == 0x15 {
-                let payload = row.bytes()?;
-                row.end()?;
-                Some(payload)
-            } else {
-                None
-            };
-            if locale != 127 {
-                localized.insert(id);
-                continue;
-            }
-            neutral.insert(id);
-            let accepted = match (format, bytes) {
-                (5, Some(png)) => {
-                    ensure!(
-                        png.len() <= expanded,
-                        "PNG data exceeds the cumulative limit."
-                    );
-                    expanded -= png.len();
-                    let ok = valid_png(png);
-                    if ok && full {
-                        collected.insert(id, compiled::Image::png(png));
-                    }
-                    ok
-                }
-                (6, Some(svg)) => {
-                    let decoded = decoded_svg(svg, &mut expanded)?;
-                    let ok = decoded.is_some();
-                    if full && let Some(data) = decoded {
-                        collected.insert(id, compiled::Image::svg(data));
-                    }
-                    ok
-                }
-                _ => false,
-            };
-            if accepted {
-                valid.insert(id);
-            } else {
-                report
-                    .warnings
-                    .push(format!("Invalid or unsupported graphic {id}."));
-            }
-        }
-        images.end()?;
-    }
-    if unavailable {
-        collected.clear();
-        report.skipped = neutral.len();
-        report.warnings.push(UNREADABLE_GRAPHICS.into());
-        return Ok(());
-    }
-    if !localized.is_empty() {
-        report.warnings.push(format!(
-            "{} graphics have unsupported localized data.",
-            localized.len()
-        ));
-    }
-    if !locales.contains(&127) {
-        report
-            .warnings
-            .push("The selected compile has no neutral image library.".into());
-    }
-    let missing = identity
-        .names
-        .keys()
-        .filter(|id| !neutral.contains(id))
-        .count();
-    if missing > 0 && locales.contains(&127) {
-        report.warnings.push(format!(
-            "{missing} compiled graphic references are absent from the neutral library."
-        ));
     }
     let mut names = HashMap::new();
     for name in identity.names.values() {
         *names.entry(name).or_insert(0) += 1;
     }
+    let mut entries: Vec<_> = identity.names.iter().collect();
+    entries.sort_unstable_by_key(|(id, _)| **id);
+    for (&id, name) in entries {
+        if names[name] > 1 {
+            report.graphic_warning(
+                "graphic-name-conflict",
+                format!("Could not associate graphic '{name}' with compiled image {id} because the compiled name map has more than one association."),
+                Some(id),
+            );
+        } else if !neutral.contains(&id) {
+            report.graphic_warning(
+                "graphic-reference-unreadable",
+                format!("Graphic '{name}' points to image {id}, which is missing or unreadable in the neutral library."),
+                Some(id),
+            );
+        }
+    }
     let unique_name = |id: &u32| {
         identity
             .names
             .get(id)
-            .filter(|name| !name.trim().is_empty() && names[*name] == 1)
+            .filter(|name| names[*name] == 1)
             .cloned()
     };
+    // Unknown localized IDs may shadow any neutral image, but the neutral
+    // index and the skipped count are still reliable.
+    collected.retain(|id, _| !unknown_localized_ids && !localized.contains(id));
+    for (id, image) in collected.iter_mut() {
+        image.name = unique_name(id);
+    }
+    report.images = collected.len();
+    report.skipped = neutral.len() - report.images;
+    report.neutral_ids = neutral;
+    Ok(())
+}
+
+// Probes and explicit faceplate captures have no VCI workspace. Bundle
+// exports resolve renderer-key collisions after joining VCI names.
+fn filter_renderer_keys(report: &mut Probe, collected: &mut BTreeMap<u32, compiled::Image>) {
     let mut keys = HashMap::new();
-    for id in valid {
-        if localized.contains(&id) {
-            continue;
-        }
-        let key = unique_name(&id).unwrap_or_else(|| format!("graphic-{id}"));
+    for (&id, image) in collected.iter() {
+        let key = image
+            .name
+            .clone()
+            .unwrap_or_else(|| format!("graphic-{id}"));
         *keys.entry(key).or_insert(0) += 1;
     }
-    if names.values().any(|count| *count > 1) || keys.values().any(|count| *count > 1) {
-        report
-            .warnings
-            .push("Conflicting compiled graphic names.".into());
+    for _ in keys.values().filter(|count| **count > 1) {
+        report.warn(
+            "graphic-name-conflict",
+            "Compiled graphics share a renderer key.",
+        );
     }
     collected.retain(|id, image| {
-        if localized.contains(id) {
-            return false;
-        }
-        image.name = unique_name(id);
         let fallback = format!("graphic-{id}");
         keys.get(image.name.as_ref().unwrap_or(&fallback)) == Some(&1)
     });
-    report.images = keys.values().filter(|count| **count == 1).count();
-    report.skipped = neutral.len() - report.images;
-    report.warnings.sort();
-    Ok(())
+    report.images = collected.len();
+    report.skipped = report.neutral_ids.len() - report.images;
 }
 
 // The Windows inspector checks the PNG signature and IHDR, never decoding pixels.
@@ -485,8 +556,12 @@ fn valid_svg(bytes: &[u8], remaining: &mut usize) -> Result<bool> {
 
 fn decoded_svg(bytes: &[u8], remaining: &mut usize) -> Result<Option<Vec<u8>>> {
     let mut inflated = vec![];
+    let max = (*remaining).min(32 * MIB);
+    ensure!(
+        bytes.len() <= max,
+        "The image exceeds the {max}-byte limit."
+    );
     let data = if bytes.starts_with(&[0x1f, 0x8b]) {
-        let max = (*remaining).min(32 * MIB);
         let mut gzip = flate2::bufread::GzDecoder::new(bytes);
         let result = gzip
             .by_ref()
@@ -494,7 +569,7 @@ fn decoded_svg(bytes: &[u8], remaining: &mut usize) -> Result<Option<Vec<u8>>> {
             .read_to_end(&mut inflated);
         ensure!(
             inflated.len() <= max,
-            "Expanded SVG data exceeds the image limit."
+            "The image exceeds the {max}-byte limit."
         );
         *remaining -= inflated.len();
         if result.is_err() || !gzip.into_inner().is_empty() {
@@ -502,10 +577,6 @@ fn decoded_svg(bytes: &[u8], remaining: &mut usize) -> Result<Option<Vec<u8>>> {
         }
         &inflated[..]
     } else {
-        ensure!(
-            bytes.len() <= *remaining,
-            "SVG data exceeds the cumulative limit."
-        );
         *remaining -= bytes.len();
         bytes
     };

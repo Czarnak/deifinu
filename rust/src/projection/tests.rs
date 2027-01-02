@@ -6,6 +6,20 @@ fn screen(yaml: &str) -> Value {
 }
 
 #[test]
+fn projection_member_order_matches_the_desktop_file() {
+    let view = screen(
+        "Screens:\n  Overview:\n    ObjectType: HmiScreen\n    Width: 240\n    Height: 120\n",
+    );
+    let expected = concat!(
+        r#"{"name":"Overview","sourcePath":"Example.screen.hmi.yml","width":240,"height":120,"#,
+        r#""root":{"id":"1","name":"Overview","objectType":"HmiScreen","kind":"screen","#,
+        r#""visible":true,"faceplateType":null,"properties":{"ObjectType":"HmiScreen","#,
+        r#""Width":240,"Height":120},"geometry":null,"children":[]},"diagnostics":[]}"#
+    );
+    assert_eq!(crate::wire::bytes(&view).unwrap(), expected.as_bytes());
+}
+
+#[test]
 fn rejects_aliases_duplicate_keys_extra_documents_and_over_budget_input() {
     for input in [
         "A: &private [0]\nB: *private",

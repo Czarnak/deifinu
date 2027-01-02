@@ -6,6 +6,8 @@
     )
     Web = @(
         'opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts'
+        'keeps repeated screen selections and excludes only the requested dependency'
+        'rejects unresolved screen filters without publishing or leaving a stage'
         'opens compiled graphics and lists from a folder and ZIP'
         'opens a genuine image-free compiled list selection'
         'opens compiled graphics without lists'

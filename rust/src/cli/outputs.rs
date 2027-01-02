@@ -7,17 +7,19 @@ use super::{
 use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
 
+pub(super) fn check_output(path: &Path, data: &Path) -> Result<()> {
+    let reserved = data.join("workspaces");
+    let path = std::path::absolute(path)?;
+    ensure!(
+        !inside(&path, &reserved) && !inside(&resolve(&path)?, &resolve(&reserved)?),
+        "Choose an output path outside Deifinu's temporary workspace folder."
+    );
+    Ok(())
+}
+
 impl Command {
     pub(super) fn check_outputs(&self, data: &Path) -> Result<()> {
-        let reserved = data.join("workspaces");
-        let check = |path: &Path| -> Result<()> {
-            let path = std::path::absolute(path)?;
-            ensure!(
-                !inside(&path, &reserved) && !inside(&resolve(&path)?, &resolve(&reserved)?),
-                "Choose an output path outside Deifinu's temporary workspace folder."
-            );
-            Ok(())
-        };
+        let check = |path: &Path| check_output(path, data);
         match self {
             Self::Vci(Vci::Bundle { destination, .. }) => check(destination),
             Self::Editor(EditorCommand::Project(ProjectCommand::Create { project, .. })) => {
@@ -73,7 +75,17 @@ fn inside(path: &Path, root: &Path) -> bool {
 fn resolve(path: &Path) -> Result<PathBuf> {
     for parent in path.ancestors() {
         match parent.symlink_metadata() {
-            Ok(_) => return Ok(parent.canonicalize()?.join(path.strip_prefix(parent)?)),
+            Ok(_) => {
+                let resolved = parent.canonicalize()?;
+                let tail = path.strip_prefix(parent)?;
+                // Joining an empty tail would add a trailing separator and
+                // break ordinal Windows comparisons against child ancestors.
+                return Ok(if tail.as_os_str().is_empty() {
+                    resolved
+                } else {
+                    resolved.join(tail)
+                });
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e.into()),
         }
@@ -84,6 +96,18 @@ fn resolve(path: &Path) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_workspace_root_stays_an_ancestor_after_resolution() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let root = data.path().join("workspaces");
+        std::fs::create_dir(&root)?;
+        assert!(inside(
+            &resolve(&root.join("missing/bundle"))?,
+            &resolve(&root)?
+        ));
+        Ok(())
+    }
+
     #[test]
     fn rejects_workspace_descendants_but_accepts_similar_names() {
         let temp = tempfile::tempdir().unwrap();
