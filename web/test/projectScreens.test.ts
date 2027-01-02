@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
+import vectors from "../../tests/fixtures/screen-fingerprints.json";
 import type { BundleEntry } from "../src/bundle";
-import { planProjectScreenChange } from "../src/editor/projectScreens";
+import { entryBytes, planProjectScreenChange, withOriginalEncoding } from "../src/editor/projectScreens";
 import type { ProjectChange } from "../src/editor/projectFiles";
-import { completeProjectScreenChange, prepareProjectScreenChange } from "../src/editor/projectScreenLifecycle";
+import {
+  completeProjectScreenChange, prepareProjectScreenChange, screenEventSuffix, screenFontSuffix,
+  screenPackageFiles, screenSuffix, screenTextSuffix, screenTriggerSuffix,
+} from "../src/editor/projectScreenLifecycle";
 
 const utf8 = new TextEncoder();
 const decoder = new TextDecoder();
@@ -42,6 +46,27 @@ function apply(entries: BundleEntry[], changes: readonly ProjectChange[]): Bundl
 }
 
 describe("editable project screen lifecycle", () => {
+  it.each(vectors)("preserves the shared screen package bytes for $name", async row => {
+    const members = new Map<string, string>();
+    for (const [suffix, data] of [[screenSuffix, row.source], [screenTextSuffix, row.text], [screenFontSuffix, row.font],
+      [screenEventSuffix, row.event], [screenTriggerSuffix, row.trigger]] as const) {
+      if (data !== null) members.set(suffix, data);
+    }
+    const files = new Map([...members].map(([suffix, data]) => {
+      const path = "source/Screens/Demo" + suffix;
+      return [path, entry(path, data)] as const;
+    }));
+    const paths = [...files.keys()];
+    const resolved = screenPackageFiles("Screens/Demo.screen.hmi.yml", paths, [], paths);
+    expect(resolved.map(file => file.suffix)).toEqual([...members.keys()]);
+    for (const { suffix, path } of resolved) {
+      const file = files.get(path)!;
+      const raw = await entryBytes(file);
+      expect(raw).toEqual(utf8.encode(members.get(suffix)));
+      expect(withOriginalEncoding(await file.read(), raw)).toEqual(raw);
+    }
+  });
+
   it("rejects a copy one pixel beyond the workspace before planning any screen or companion output", () => {
     const sources = [`source/${original}`, `source/${companion}`];
     const inventory = {

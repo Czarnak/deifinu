@@ -34,7 +34,7 @@ fn rejected_option_forms_cannot_dispatch_or_create_output() {
     let dir = tempfile::tempdir().unwrap();
     for args in [
         &["project", "create", "Test.deifinu", "--from=source"][..],
-        &["edit", "apply", "Test.deifinu", "--ops=ops.json", "--live"],
+        &["edit", "apply", "Test.deifinu", "--ops=ops.json"],
         &["project", "inspect", "--screen", "S", "Test.deifinu"],
         &["vci", "inventory", "--json", "source"],
         &["faceplates", "list", "  "],

@@ -63,6 +63,8 @@ fn rejects_duplicate_ambiguous_and_incompatible_arguments() {
         "vci bundle in out --confirm-unverified-compiled",
         "vci bundle --live --pid 1 --device D out --compiled Saved --confirm-unverified-compiled",
         "edit apply P --ops a --ops b",
+        "edit apply P --live --ops a",
+        "edit apply P --ops a --dry-run --live",
         "edit screen-file F --ops a --dry-run --out dir",
         "project create P --from=V",
         "project inspect P --kind tags --kind scripts",

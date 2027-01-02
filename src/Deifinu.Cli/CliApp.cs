@@ -38,9 +38,8 @@ public sealed class CliApp
           deifinu-cli project create <destination.deifinu> [--from <vci-export-or-bundle-folder>]
           deifinu-cli project inspect <project.deifinu> [--screen <name-or-source-path>]
               [--kind screens|objects|tags|faceplates|scripts|lists|graphics]
-          deifinu-cli edit apply <project.deifinu> --ops <batch.json> [--dry-run] [--live]
+          deifinu-cli edit apply <project.deifinu> --ops <batch.json> [--dry-run]
               Apply screen, global script or internal tag operations. Use project inspect to find source paths.
-              With --live, send the batch to the open Deifinu app after enabling its live link.
           deifinu-cli edit undo <project.deifinu>
               Undo the previous edit batch.
           deifinu-cli diff <project.deifinu> [--screen <name-or-source-path>]
@@ -182,7 +181,7 @@ public sealed class CliApp
             or CliCommandKind.ProjectUndo
             or CliCommandKind.ProjectDiff
             or CliCommandKind.ProjectCheck:
-                return await _editorProjects.RunAsync(command.Kind, command.ProjectOptions);
+                return _editorProjects.Run(command.Kind, command.ProjectOptions);
             case CliCommandKind.RenderScreen:
                 return await _renderer.RunAsync(command.RenderOptions);
             case CliCommandKind.TiaPlan:

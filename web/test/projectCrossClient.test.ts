@@ -136,8 +136,10 @@ it.skipIf(cli.skip)("rejects stale CLI undo after a browser folder edit", async 
     const result = cli.spawn(args);
     if (result.error) throw result.error;
     expect(result.status, result.stderr + result.stdout).toBe(error ? 1 : 0);
-    expect(JSON.parse(result.stdout)).toMatchObject(error
+    const report = JSON.parse(result.stdout) as { hash?: string };
+    expect(report).toMatchObject(error
       ? { ok: false, diagnostics: [{ code: error }] } : { ok: true });
+    return report;
   };
   try {
     const input = join(root, "viewer");
@@ -151,7 +153,8 @@ it.skipIf(cli.skip)("rejects stale CLI undo after a browser folder edit", async 
     run(["project", "create", project, "--from", input]);
     const ops = join(root, "move.json");
     await writeFile(ops, JSON.stringify({ screen: "Overview", operations: [{ op: "moveItem", item: "Heading", left: 40 }] }));
-    run(["edit", "apply", project, "--ops", ops]);
+    const applied = run(["edit", "apply", project, "--ops", ops]);
+    expect(applied.hash).toMatch(/^[a-f0-9]{64}$/iu);
     const folder = directory(project);
     const saved = await snapshot(folder);
     const before = projectVersions(saved);
@@ -174,6 +177,15 @@ it.skipIf(cli.skip)("rejects stale CLI undo after a browser folder edit", async 
     expect(versions["source/" + original]).not.toBe(before["source/" + original]);
     expect(versions[custom]).not.toBe(before[custom]);
     expect(versions).toEqual({ ...before, [custom]: versions[custom], ["source/" + original]: versions["source/" + original] });
+
+    const guarded = join(root, "guarded.json");
+    const preview = ["edit", "apply", project, "--ops", guarded, "--dry-run"];
+    await writeFile(guarded, JSON.stringify({ screen: "Overview", operations: [], expectHash: applied.hash }));
+    const stale = run(preview, "stale_hash");
+    expect(stale.hash).toMatch(/^[a-f0-9]{64}$/iu);
+    expect(stale.hash).not.toBe(applied.hash);
+    await writeFile(guarded, JSON.stringify({ screen: "Overview", operations: [], expectHash: stale.hash }));
+    expect(run(preview).hash).toBe(stale.hash);
     run(["edit", "undo", project], "undo_conflict");
     expect(projectVersions(await snapshot(folder))).toEqual(versions);
 

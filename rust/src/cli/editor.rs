@@ -54,8 +54,6 @@ pub enum EditCommand {
         project: PathBuf,
         ops: PathBuf,
         dry_run: bool,
-        /// Target the open desktop editor. Live Link is unavailable in this build.
-        live: bool,
     },
     /// Restore the previous batch if its files have not since changed.
     Undo { project: PathBuf },
@@ -257,14 +255,7 @@ impl EditorCommand {
                 project,
                 ops,
                 dry_run,
-                live,
             }) => {
-                if live {
-                    return Ok(Report::failure(
-                        "live_link_unavailable",
-                        "Live Link is unavailable in this build. No disk edit was attempted.",
-                    ));
-                }
                 let project = Project::open(&project)?;
                 let ops = batch_json(&ops)?;
                 if !valid_batch(&ops) {

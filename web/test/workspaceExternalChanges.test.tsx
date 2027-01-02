@@ -5,7 +5,6 @@ import { webcrypto } from "node:crypto";
 import { act, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as bundle from "../src/bundle";
 import { entriesFromArchive } from "../src/bundle/fromArchive";
 import type { ProjectScreenEditor } from "../src/components/ProjectScreenEditor";
 import { ProjectWorkspace } from "../src/components/ProjectWorkspace";
@@ -29,6 +28,10 @@ vi.mock("../src/components/ProjectScreenEditor", () => ({
       <output>{items.map(item => item.name + "=" + item.geometry?.x).join(", ")}</output>
       <button onClick={() => onEdit({ screen, viewPath }, [{ op: "renameItem", item: "A", name: "X" }])}>Rename A</button>
       <button onClick={() => onEdit({ screen, viewPath }, [{ op: "moveItem", item: "B", left: 37 }])}>Move B</button>
+      <button onClick={() => onEdit({ screen, viewPath }, [
+        { op: "moveItem", item: "A", left: 60 },
+        { op: "moveItem", item: "Missing", left: 61 },
+      ])}>Move A and missing item</button>
     </>;
   },
 }));
@@ -56,7 +59,6 @@ function desktopHost(disk: Map<string, string>) {
   return vi.fn().mockImplementation(async (method: string, params: {
     sessionId: string; path: string; changes: { path: string; base64: string }[];
   }) => {
-    if (method === "host.editor.setLiveLink") return { state: "on" };
     if (method === "host.editor.read") {
       return { base64: Buffer.from(sessions.get(params.sessionId)!.get(params.path)!).toString("base64") };
     }
@@ -144,51 +146,6 @@ describe("ProjectWorkspace concurrent edits", () => {
     throw new Error("Workspace remained busy: " + host.textContent);
   }
 
-  it.each(["preview", "dirty acknowledgement"])("discards a live edit that expires during %s", async delay => {
-    let receive: ((value: unknown) => void) | undefined;
-    const subscribe = (method: string, listener: (value: unknown) => void) => {
-      if (method === "host.editor.liveBatch") receive = listener;
-      return () => { receive = undefined; };
-    };
-    act(() => root.render(<ProjectWorkspace transport={{ mode: "desktop", request, subscribe }} onBack={vi.fn()} />));
-    await click("Open project");
-    await click("Enable live link");
-    const now = Date.now;
-    const expiresAt = now() + 35_000;
-    const expire = () => {
-      vi.spyOn(Date, "now").mockImplementation(() => now() + 36_000);
-    };
-    if (delay === "preview") {
-      const read = bundle.readBundle;
-      vi.spyOn(bundle, "readBundle").mockImplementationOnce(async (...args) => {
-        const result = await read(...args);
-        expire();
-        return result;
-      });
-    } else {
-      const send = request.getMockImplementation()!;
-      request.mockImplementation(async (method: string, params: unknown) => {
-        const result: unknown = await send(method, params);
-        if (method === "host.editor.dirty") expire();
-        return result;
-      });
-    }
-    const batch = { screen: sourcePath, operations: [{ op: "moveItem", item: "B", left: 37 }] };
-    act(() => receive!({ id: "batch", sessionId: "session-0", dryRun: false, batch, expiresAt }));
-    await settle(() => request.mock.calls.some(([method]) => method === "host.editor.liveLinkResult"));
-    if (delay === "dirty acknowledgement") {
-      expect(request).toHaveBeenCalledWith("host.editor.dirty", { dirty: true });
-      expect(request).toHaveBeenCalledWith("host.editor.dirty", { dirty: false });
-    }
-    const replies = request.mock.calls.filter(([method]) => method === "host.editor.liveLinkResult");
-    expect(replies).toMatchObject([["host.editor.liveLinkResult", {
-      id: "batch", sessionId: "session-0",
-      result: { ok: false, diagnostics: [{ code: "live_request_expired" }] },
-    }]]);
-    expect(recovery.writeProjectRecovery).not.toHaveBeenCalled();
-    expect(host.textContent).toContain("B=21");
-  });
-
   async function open(mode: "desktop" | "web", moveFirst = false) {
     act(() => root.render(<ProjectWorkspace transport={{ mode, request }} onBack={vi.fn()} />));
     await click(mode === "web" ? "Open project for in-place saving" : "Open project");
@@ -247,35 +204,16 @@ describe("ProjectWorkspace concurrent edits", () => {
     expect(folder.onDisk.get(sourceFile)).toBe(external);
   });
 
-  it("does not publish a refused live batch or insert an undo step", async () => {
-    let receive!: (params: unknown) => void;
-    const subscribe = (method: string, handler: typeof receive) => {
-      if (method === "host.editor.liveBatch") receive = handler;
-      return () => undefined;
-    };
+  it("does not add a refused screen edit to recovery or undo history", async () => {
     const original = new Map(folder.onDisk);
-    act(() => root.render(<ProjectWorkspace transport={{ mode: "desktop", request, subscribe }} onBack={vi.fn()} />));
+    act(() => root.render(<ProjectWorkspace transport={{ mode: "desktop", request }} onBack={vi.fn()} />));
     await click("Open project");
-    await click("Enable live link");
-    async function batch(id: string, operations: object[], ok: boolean) {
-      act(() => receive({ id, sessionId: "session-0", expiresAt: Date.now() + 60_000,
-        batch: { screen: "Demo", operations }, dryRun: false }));
-      await settle();
-      const reply = request.mock.calls.findLast(([method]) => method === "host.editor.liveLinkResult");
-      expect(reply?.[1]).toMatchObject({
-        id, sessionId: "session-0",
-        result: ok ? { ok } : { ok, changed: [], diagnostics: [{ code: "item_not_found" }] },
-      });
-    }
-
-    await batch("move", [{ op: "moveItem", item: "B", left: 37 }], true);
+    await click("Move B");
     expect(host.textContent).toContain("A=11, B=37");
     expect(button("Undo").disabled).toBe(false);
     expect(recovery.writeProjectRecovery).toHaveBeenCalledTimes(1);
-    await batch("refused", [
-      { op: "moveItem", item: "A", left: 60 },
-      { op: "moveItem", item: "Missing", left: 61 },
-    ], false);
+    await click("Move A and missing item");
+    expect(host.textContent).toContain("No object with this name exists");
     expect(host.textContent).toContain("A=11, B=37");
     expect(recovery.writeProjectRecovery).toHaveBeenCalledTimes(1);
     await click("Undo");

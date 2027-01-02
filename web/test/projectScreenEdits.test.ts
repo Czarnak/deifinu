@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { BundleEntry } from "../src/bundle";
 import { planProjectScreenEdits } from "../src/editor/projectScreenEdits";
 import { projectVciScreen } from "../src/editor/projection";
+import type { ScreenView } from "../src/generated/types";
 
 const sourcePath = "Screens/Demo.screen.hmi.yml";
 const viewPath = "screens/screen-001.json";
@@ -95,5 +96,25 @@ describe("editor project property changes", () => {
       contents: { sources: ["source/" + sourcePath, triggerPath] },
     });
     expect(file(viewPath)).toMatch(/VirtualTriggerModule\.Deifinu_Text_Trigger_\d+/u);
+  });
+
+  it("refuses to delete an item referenced by a pending property script", async () => {
+    const entries = project([]);
+    const pending = await planProjectScreenEdits(entries, view, viewPath, [
+      { op: "setPropertyScript", item: "Label", property: "Text", script: 'return Screen.Items("Badge").Name;' },
+    ]);
+    const before = structuredClone(pending);
+    const files = new Map(entries.map(entry => [entry.path, entry]));
+    for (const { path, bytes } of pending) {
+      if (!bytes) throw new Error("Unexpected deletion.");
+      files.set(path, {
+        path, read: () => Promise.resolve(new TextDecoder().decode(bytes)), readBytes: () => Promise.resolve(bytes),
+      });
+    }
+    const draft = JSON.parse(await files.get(viewPath)!.read()) as ScreenView;
+    await expect(planProjectScreenEdits([...files.values()], draft, viewPath, [
+      { op: "deleteItem", item: "Badge" },
+    ])).rejects.toThrow(/VirtualTriggerModule\.Deifinu_Text_Trigger_1/u);
+    expect(pending).toEqual(before);
   });
 });

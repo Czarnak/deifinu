@@ -428,10 +428,10 @@ fn unlisted_project_companion_prevents_inspection_and_edits() {
 }
 
 #[test]
-fn live_apply_refuses_before_opening_a_project_and_never_falls_back_to_disk() -> anyhow::Result<()>
-{
+fn retired_live_option_is_a_usage_error_before_opening_the_project() -> anyhow::Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path();
+    let cli = support::portable_cli();
     let args = [
         "edit",
         "apply",
@@ -441,20 +441,40 @@ fn live_apply_refuses_before_opening_a_project_and_never_falls_back_to_disk() ->
         "--live",
     ];
     let refuse = |arguments: &[&str]| {
-        let report = run(root, arguments, false);
-        assert_eq!(report["diagnostics"][0]["code"], "live_link_unavailable");
-        assert_eq!(report["changed"], json!([]));
+        let output = Command::new(cli.path().join("deifinu-cli.exe"))
+            .current_dir(root)
+            .args(arguments)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            report,
+            json!({
+                "contract":"1.0", "command":"edit apply", "ok":false,
+                "changed":[], "hash":null, "data":null,
+                "diagnostics":[{
+                    "severity":"error", "code":"invalid_arguments",
+                    "message":"Invalid arguments for edit apply. See deifinu-cli --help.",
+                    "screen":null, "item":null, "property":null, "value":null, "suggestion":null
+                }]
+            })
+        );
     };
 
-    // Missing files must not divert a live request into the offline editor.
     refuse(&args);
+    assert!(fs::read_dir(root)?.next().is_none());
     let project = root.join("Lab.deifinu");
     deifinu::editor::create(&project, None)?;
     let saved = fs::read(project.join("bundle.json"))?;
-    let edit = json!({"operations":[{"op":"setProjectName","name":"From editor"}]});
+    let edit =
+        json!({"operations":[{"op":"createScreen","name":"Overview","width":640,"height":360}]});
     fs::write(root.join("ops.json"), serde_json::to_vec(&edit)?)?;
     refuse(&[&args[..], &["--dry-run"]].concat());
     refuse(&args);
     assert_eq!(fs::read(project.join("bundle.json"))?, saved);
+    assert!(!project.join(".editor/write.lock").exists());
+    assert!(!project.join(".editor/history.json").exists());
     Ok(())
 }

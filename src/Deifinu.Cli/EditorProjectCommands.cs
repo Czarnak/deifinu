@@ -25,7 +25,7 @@ internal sealed partial class EditorProjectCommands(
     private const string InvalidBatchMessage =
         "Supply an operations array and optionally a 64-digit hexadecimal expectHash.";
 
-    public async Task<int> RunAsync(CliCommandKind kind, EditorProjectOptions? options)
+    public int Run(CliCommandKind kind, EditorProjectOptions? options)
     {
         var command = kind switch
         {
@@ -95,29 +95,6 @@ internal sealed partial class EditorProjectCommands(
             }
 
             var root = EditorProject.RequireProjectRoot(options.Path);
-            if (options.Live)
-            {
-                using var batchDocument = JsonDocument.Parse(EditorFile.Read(options.Batch!).Text);
-                var batch = batchDocument.RootElement;
-                if (!TryReadBatch(batch, out _, out _))
-                    return Fail("invalid_batch", InvalidBatchMessage);
-
-                var result = await EditorLiveLinkClient.SendAsync(root, new(batch, options.DryRun));
-                return WriteReport(
-                    command,
-                    result.Ok ? Success : Failure,
-                    result.Changed,
-                    result.Hash,
-                    result.Diagnostics,
-                    result.Data,
-                    options.DryRun ? null
-                    : result.Ok ? "The editor accepted the request. Check the draft before retrying."
-                    : result.Diagnostics?.Any(issue => issue?.Code == "live_link_result_unknown") != false
-                        ? "The live result is unknown. Check the app before retrying."
-                        : "The live request failed. Check the app before retrying."
-                );
-            }
-
             using var transaction = EditorProjectTransaction.Open(root);
             var project = EditorProject.Open(root);
             var screen = options.Screen is { } selector ? project.FindScreen(selector) : null;
@@ -672,7 +649,7 @@ internal sealed partial class EditorProjectCommands(
         int exitCode,
         IReadOnlyList<string> changed,
         string? hash,
-        object diagnostics,
+        IReadOnlyList<EditorDiagnostic> diagnostics,
         object? data,
         string? recovery
     )

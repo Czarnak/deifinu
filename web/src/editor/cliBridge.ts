@@ -184,7 +184,7 @@ function isPosition(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value);
 }
 
-export function readOperation(value: unknown): ScreenEditOperation | undefined {
+function readOperation(value: unknown): ScreenEditOperation | undefined {
   if (!isRecord(value)) return undefined;
   if (value.op === "setScreenProperties") {
     const { width, height, background } = value;

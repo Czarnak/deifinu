@@ -54,8 +54,6 @@ const INITIAL_WORKSPACE_STATE: WorkspaceShellState = {
   canSave: false,
   zipRequired: false,
   zipBlocked: false,
-  liveLink: "off",
-  canLiveLink: false,
   promotedFromBundle: false,
   editorWide: true,
   hasRecovery: false,
@@ -425,18 +423,6 @@ export function App({ transport }: { transport: HostTransport }) {
             >
               <DownloadIcon size={14} />
               Download ZIP
-            </button>
-          )}
-          {hasProject && workspaceState.canLiveLink && (
-            <button
-              type="button"
-              className="btn-secondary"
-              disabled={workspaceState.blocked || workspaceState.hasRecovery}
-              onClick={() => workspaceCommands.current?.setLiveLink(
-                workspaceState.liveLink === "on" ? "paused" : "on",
-              )}
-            >
-              {workspaceState.liveLink === "on" ? "Pause link" : workspaceState.liveLink === "paused" ? "Resume link" : "Live link"}
             </button>
           )}
           <button

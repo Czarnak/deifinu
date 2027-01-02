@@ -274,14 +274,14 @@
     "effects": "Create .editor/write.lock, update the Overview source and projection, and record undo history. Preserve the baseline."
   },
   {
-    "id": "project-apply-live",
+    "id": "project-apply-retired-option",
     "kind": "ProjectApply",
-    "args": ["edit", "apply", "{root}/project", "--ops", "{root}/ops.json", "--live", "--dry-run"],
-    "environment": "live-link",
-    "exitCode": 0,
+    "args": ["edit", "apply", "{root}/project", "--ops", "{root}/ops.json", "--live"],
+    "environment": "offline",
+    "exitCode": 2,
     "json": true,
-    "response": "Return the connected desktop editor dry-run result.",
-    "effects": "Preserve the open draft and on-disk project."
+    "response": "Return invalid_arguments for the retired editor flag.",
+    "effects": "Reject before opening the project or changing any file."
   },
   {
     "id": "project-undo-empty",

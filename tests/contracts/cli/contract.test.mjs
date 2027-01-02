@@ -13,7 +13,7 @@ test("the ledger describes every managed command and declares five timed workflo
     assert.match(c.id, /^[a-z0-9-]+$/);
     assert.ok(c.response && c.effects && c.args.every(a => typeof a === "string"));
     assert.ok([0, 1, 2].includes(c.exitCode));
-    assert.ok(["offline", "worker-double", "desktop", "integration", "live-link"].includes(c.environment));
+    assert.ok(["offline", "worker-double", "desktop", "integration"].includes(c.environment));
   }
   assert.deepEqual(offline.filter(c => c.bench).map(c => c.id).sort(),
     ["project-apply", "project-apply-dry-run", "project-check", "project-inspect", "vci-bundle"]);

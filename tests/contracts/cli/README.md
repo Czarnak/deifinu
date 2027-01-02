@@ -1,7 +1,7 @@
 # Windows CLI compatibility checks
 
 `commands.json` describes the command surface, including refusals. The process runner only executes
-`offline` entries. Entries requiring a worker double, desktop, Live Link or installed prerequisites are
+`offline` entries. Entries requiring a worker double, desktop or installed prerequisites are
 pending until their dedicated tests run. Do not point the suite at a running TIA project.
 
 Use Node 24 and PowerShell 7 from the repository root. Start with a fresh, **private** output directory

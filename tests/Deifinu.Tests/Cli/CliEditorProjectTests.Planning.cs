@@ -141,39 +141,6 @@ public sealed partial class CliEditorProjectTests
     }
 
     [Theory]
-    [InlineData(null, "editor accepted")]
-    [InlineData("live_link_result_unknown", "unknown")]
-    [InlineData("live_link_paused", "failed")]
-    public async Task InterruptedLiveReportDirectsTheCallerToTheApp(string? code, string outcome)
-    {
-        if (!OperatingSystem.IsWindows())
-            return;
-
-        var (project, _, ops, _) = await CreateProject();
-        var calls = 0;
-        await using var server = EditorLiveLinkServer.Start(project, (_, _) =>
-        {
-            calls++;
-            return Task.FromResult(code switch
-            {
-                null => new EditorLiveLinkResult(true, ["source/" + SourcePath], "draft", []),
-                "live_link_result_unknown" => new EditorLiveLinkResult(
-                    false, [], null, [null!, new("error", code, "Check the app.")]
-                ),
-                _ => EditorLiveLinkResult.Failure(code, "Request declined."),
-            });
-        });
-        using var transaction = EditorProjectTransaction.Open(project);
-        var warning = await InterruptReport("edit", "apply", project, "--ops", ops, "--live");
-        Assert.Contains(outcome, warning);
-        Assert.DoesNotContain("project was updated", warning);
-        Assert.Contains("before retrying", warning);
-        Assert.Equal(1, calls);
-        Assert.Equal(Source, File.ReadAllText(Path.Combine(project, "source", SourcePath)));
-        Assert.False(File.Exists(Path.Combine(project, EditorProjectHistory.RelativePath)));
-    }
-
-    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task LosingBothReportChannelsStillReturnsFailureAfterOneWrite(bool shared)

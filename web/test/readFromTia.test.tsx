@@ -103,7 +103,6 @@ function compilerMessages(count: number, state: string) {
 const transport: HostTransport = {
   mode: "desktop",
   subscribe: (method, listener) => {
-    if (method === "host.editor.liveBatch") return () => undefined;
     expect(method).toBe("host.tia.attachmentChanged");
     onConnection = listener;
     return () => { onConnection = undefined; };

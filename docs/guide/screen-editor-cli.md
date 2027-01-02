@@ -44,10 +44,9 @@ Check `ok`, `changed`, `hash` and `diagnostics` in the JSON reply. `edit undo La
 the previous batch when the affected files still match. Rendering also produces `pumps.layout.json`.
 
 If a project or screen edit command detects an error writing its JSON reply, it returns exit code 1
-and tries to warn you on standard error. A copy may already exist, an edit or undo may have committed,
-or the open desktop draft may have changed. Check the destination, inspect the saved project or
-review the draft with the operator before retrying. Never repeat an edit or undo automatically
-after a missing or incomplete reply.
+and tries to warn you on standard error. A copy may already exist or an edit or undo may have
+committed. Check the destination and inspect the saved project before retrying. Never repeat an
+edit or undo automatically after a missing or incomplete reply.
 
 ### Review coordinates after project creation
 
@@ -200,36 +199,17 @@ Use `--dry-run` to review `data.seriesPreview`. The preview shows each generated
 offset and tag assignment. The new tag names must match unique captured tags on the screen's
 device. One `edit undo` restores the screen before the series.
 
-## Edit the open desktop project
+## Work alongside the desktop editor
 
-Ask the operator to open the saved `.deifinu` folder in the Windows desktop editor and choose
-**Enable live link**. Run the CLI as the same Windows user and pass the path of that folder.
+The CLI reads the last saved revision of the `.deifinu` folder. If the batch depends on changes
+the operator is still making, wait for the operator to save, then inspect the project again.
+Use the [current package hash](#guard-a-screen-edit-with-expecthash) for a guarded edit.
 
-```powershell
-deifinu-cli edit apply Lab.deifinu --ops edit.json --live --dry-run
-deifinu-cli edit apply Lab.deifinu --ops edit.json --live
-```
-
-Use the same JSON batch as for file edits. A live `--dry-run` validates against the editor's
-current draft. The reply uses the usual `ok`, `changed`, `hash` and `diagnostics` fields.
-An `expectHash` in the batch checks the five files in the current draft. `project inspect`,
-`check`, `diff` and `render` still read the saved folder. Use the empty `read.json` batch
-[shown above](#guard-a-screen-edit-with-expecthash) to read the draft hash.
-
-```powershell
-deifinu-cli edit apply Lab.deifinu --ops read.json --live --dry-run
-```
-
-After `stale_hash`, review the draft changes with the operator and reconsider the edit. If the
-operator saves first, inspect the saved files again. Use the current input hash for the revised
-live batch.
-
-A successful live batch appears in the editor as unsaved changes and is one **Undo** step.
-The operator saves it with **Save project** and can pause, resume or disable the live link at
-any time. If the link is paused, disabled or open for a different project, the command fails.
-Ask the operator before switching to file edits. A live batch can author scripts that the
-operator reviews separately in Run. TIA imports require a separate approval in the desktop app.
-See [Working with an agent](screen-editor.md#working-with-an-agent).
+Review the batch with `--dry-run`. Applying it writes directly to the project folder. The Windows
+desktop editor picks up the changes and asks the operator to resolve overlapping edits. If an
+older workflow passes `--live` to `edit apply`, the command returns `invalid_arguments` without
+writing files. Confirm the saved revision and intended edits before switching that workflow to
+file-based saves. See [Working with an agent](screen-editor.md#working-with-an-agent).
 
 ## Edit global scripts
 

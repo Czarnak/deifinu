@@ -110,7 +110,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
         );
         try
         {
-            var exit = await commands.RunAsync(CliCommandKind.ProjectApply, new(project, Batch: ops, DryRun: true));
+            var exit = commands.Run(CliCommandKind.ProjectApply, new(project, Batch: ops, DryRun: true));
             Assert.NotNull(held);
             Assert.Equal(1, exit);
             using var report = JsonDocument.Parse(output.ToString());
@@ -240,7 +240,7 @@ public sealed partial class CliEditorProjectTests : IDisposable
                 return result;
             }
         );
-        var exit = await commands.RunAsync(CliCommandKind.ProjectApply, new(project, Batch: ops));
+        var exit = commands.Run(CliCommandKind.ProjectApply, new(project, Batch: ops));
         using var report = JsonDocument.Parse(output.ToString());
         Assert.Equal(1, exit);
         Assert.Equal("file_error", ErrorCode(report));
@@ -303,94 +303,29 @@ public sealed partial class CliEditorProjectTests : IDisposable
         Assert.Equal(await InspectHash(project), applied.RootElement.GetProperty("hash").GetString());
     }
 
-    [Fact]
-    public async Task LiveApplyUsesTheOpenEditorAndNeverFallsBackToDisk()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RetiredLiveFlagRejectsApplyWithoutChangingTheProject(bool dryRun)
     {
-        if (!OperatingSystem.IsWindows())
-            return;
+        var (project, _, ops, _) = await CreateProject();
+        var before = Snapshot();
+        string[] arguments = ["edit", "apply", project, "--ops", ops, "--live"];
+        if (dryRun)
+            arguments = [.. arguments, "--dry-run"];
 
-        var (project, _, ops, view) = await CreateProject();
-        var source = Path.Combine(project, "source", SourcePath);
-        var originalSource = File.ReadAllText(source);
-        var originalView = File.ReadAllText(view);
+        using var rejected = await Run(2, "edit apply", arguments);
+        Assert.Equal("invalid_arguments", ErrorCode(rejected));
+        Assert.False(rejected.RootElement.GetProperty("ok").GetBoolean());
+        Assert.Empty(rejected.RootElement.GetProperty("changed").EnumerateArray());
+        var after = Snapshot();
+        Assert.Equal(before.Keys.Order(), after.Keys.Order());
+        foreach (var (path, bytes) in before)
+            Assert.Equal(bytes, after[path]);
 
-        using (
-            var offline = await Run(
-                1,
-                "edit apply",
-                "edit",
-                "apply",
-                project,
-                "--ops",
-                ops,
-                "--live"
-            )
-        )
-        {
-            Assert.Equal("live_link_unavailable", ErrorCode(offline));
-        }
-
-        var received = new List<(string Batch, bool DryRun)>();
-        await using var server = EditorLiveLinkServer.Start(project, (request, _) =>
-        {
-            received.Add((request.Batch.GetRawText(), request.DryRun));
-            return Task.FromResult(
-                received.Count <= 2
-                    ? new EditorLiveLinkResult(true, ["source/" + SourcePath], "example-hash", [],
-                        JsonSerializer.SerializeToElement(new { dryRun = request.DryRun }))
-                    : EditorLiveLinkResult.Failure("live_link_paused", "Pause is enabled.")
-            );
-        });
-        using var transaction = EditorProjectTransaction.Open(project);
-        using var accepted = await Run(
-            0,
-            "edit apply",
-            "edit",
-            "apply",
-            project,
-            "--ops",
-            ops,
-            "--live",
-            "--dry-run"
-        );
-        Assert.Equal(
-            "source/" + SourcePath,
-            Assert.Single(accepted.RootElement.GetProperty("changed").EnumerateArray()).GetString()
-        );
-        Assert.Equal("example-hash", accepted.RootElement.GetProperty("hash").GetString());
-
-        using var edited = await Run(0, "edit apply", "edit", "apply", project, "--ops", ops, "--live");
-        foreach (var key in new[] { "ok", "changed", "hash", "diagnostics" })
-            Assert.True(JsonElement.DeepEquals(accepted.RootElement.GetProperty(key), edited.RootElement.GetProperty(key)));
-
-        using var paused = await Run(
-            1,
-            "edit apply",
-            "edit",
-            "apply",
-            project,
-            "--ops",
-            ops,
-            "--live"
-        );
-        Assert.Equal("live_link_paused", ErrorCode(paused));
-        Assert.Collection(
-            received,
-            first => Assert.True(first.DryRun),
-            second => Assert.False(second.DryRun),
-            third => Assert.False(third.DryRun)
-        );
-        using var expected = JsonDocument.Parse(Operations);
-        Assert.All(received, request =>
-        {
-            using var batch = JsonDocument.Parse(request.Batch);
-            Assert.True(JsonElement.DeepEquals(expected.RootElement, batch.RootElement));
-        });
-        Assert.True(accepted.RootElement.GetProperty("data").GetProperty("dryRun").GetBoolean());
-        Assert.False(edited.RootElement.GetProperty("data").GetProperty("dryRun").GetBoolean());
-        Assert.False(File.Exists(Path.Combine(project, EditorProjectHistory.RelativePath)));
-        Assert.Equal(originalSource, File.ReadAllText(source));
-        Assert.Equal(originalView, File.ReadAllText(view));
+        Dictionary<string, byte[]> Snapshot() =>
+            Directory.EnumerateFiles(project, "*", SearchOption.AllDirectories)
+                .ToDictionary(path => path, File.ReadAllBytes);
     }
 
     [Fact]

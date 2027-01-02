@@ -187,13 +187,12 @@ fn editor(args: &[&str]) -> Option<EditorCommand> {
             let mut args = Args(rest);
             let mut ops = None;
             let mut out = None;
-            let (mut live, mut dry_run) = (false, false);
+            let mut dry_run = false;
             let apply = *action == "apply";
             while let Some(flag) = args.next() {
                 match flag {
                     "--ops" if ops.is_none() => ops = Some(args.value()?.into()),
                     "--out" if !apply && out.is_none() => out = Some(args.value()?.into()),
-                    "--live" if apply && !live => live = true,
                     "--dry-run" if !dry_run => dry_run = true,
                     _ => return None,
                 }
@@ -202,7 +201,6 @@ fn editor(args: &[&str]) -> Option<EditorCommand> {
                 Some(Edit(EditCommand::Apply {
                     project: path.into(),
                     ops: ops?,
-                    live,
                     dry_run,
                 }))
             } else if dry_run == out.is_none() {

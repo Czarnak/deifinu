@@ -6,8 +6,7 @@ public sealed record EditorProjectOptions(
     string? Screen = null,
     string? Kind = null,
     string? Batch = null,
-    bool DryRun = false,
-    bool Live = false
+    bool DryRun = false
 )
 {
     internal static EditorProjectOptions? Parse(CliCommandKind command, string[] arguments)
@@ -22,7 +21,6 @@ public sealed record EditorProjectOptions(
         string? kind = null;
         string? batch = null;
         var dryRun = false;
-        var live = false;
         for (var index = 1; index < arguments.Length; index++)
         {
             switch (arguments[index])
@@ -51,9 +49,6 @@ public sealed record EditorProjectOptions(
                 case "--dry-run" when command == CliCommandKind.ProjectApply && !dryRun:
                     dryRun = true;
                     break;
-                case "--live" when command == CliCommandKind.ProjectApply && !live:
-                    live = true;
-                    break;
                 default:
                     return null;
             }
@@ -79,7 +74,7 @@ public sealed record EditorProjectOptions(
             return null;
         }
 
-        return new(path, from, screen, kind, batch, dryRun, live);
+        return new(path, from, screen, kind, batch, dryRun);
     }
 
     private static bool IsValue(string value) =>

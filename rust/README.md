@@ -38,10 +38,9 @@ Project JavaScript is parsed as text and is never executed.
   in this candidate. Use the private portable layout above for every invocation.
   Running from the Cargo tree uses development settings, logs and workspace cleanup.
   Doctor reports local prerequisites without starting a worker.
-- VCI, RDF, faceplates, project intake, inspection and edits need comparison with
-  the current desktop. Newer workspace limits and guard behavior need verification.
-- There is no native renderer, desktop executable, worker launcher or live transport
-  in this build. Worker and live commands are unavailable. `edit apply --live`
-  returns an error without applying the operation to disk.
+- The project commands work on saved files. Use the same editable project folder
+  in the desktop app to review changes from the CLI.
+- This build does not yet include the desktop renderer integration or worker
+  launcher. Commands that need a live TIA Portal connection are unavailable.
 - The historical offline readiness report cannot substitute for an import plan.
   TIA changes and approvals remain outside this candidate.

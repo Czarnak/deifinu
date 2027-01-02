@@ -12,18 +12,12 @@ import { MAX_VCI_SOURCE_BYTES } from "./sourceBytes";
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const maximumBatchSourceBytes = 64 * 1024 * 1024;
 const tagOperations = new Set(["createTagTable", "upsertInternalTags", "renameInternalTag", "deleteInternalTag"]);
-const scriptOperations = new Set(["createGlobalScript", "setGlobalScript", "renameGlobalFunction", "renameGlobalScript", "deleteGlobalScript"]);
 const scriptReferenceOperations = new Set(["renameGlobalFunction", "renameGlobalScript", "deleteGlobalScript"]);
 
-export type ProjectContentOperationInput = Record<string, unknown> & { op: string };
+type ProjectContentOperationInput = Record<string, unknown> & { op: string };
 
-export function isProjectTagOperation({ op }: ProjectContentOperationInput): boolean {
+function isProjectTagOperation({ op }: ProjectContentOperationInput): boolean {
   return tagOperations.has(op);
-}
-
-export function isProjectContentOperation(operation: unknown): operation is ProjectContentOperationInput {
-  if (!operation || typeof operation !== "object" || !("op" in operation)) return false;
-  return typeof operation.op === "string" && (tagOperations.has(operation.op) || scriptOperations.has(operation.op));
 }
 
 function requireEntry(entries: ReadonlyMap<string, BundleEntry>, path: string): BundleEntry {
@@ -146,8 +140,7 @@ function isTagTableFile(path: string): boolean {
 }
 
 /** Use the same combined content operations as the CLI, against the editor's staged files. */
-export async function planProjectContentBatch(entries: readonly BundleEntry[], operations: readonly ProjectContentOperationInput[],
-  eventPath?: string) {
+export async function planProjectContentBatch(entries: readonly BundleEntry[], operations: readonly ProjectContentOperationInput[]) {
   const readsTags = operations.some(isProjectTagOperation);
   const readsScripts = operations.some((operation) => !isProjectTagOperation(operation));
   const checksReferences = operations.some(({ op }) => scriptReferenceOperations.has(op));
@@ -161,12 +154,11 @@ export async function planProjectContentBatch(entries: readonly BundleEntry[], o
     remainingBytes -= bytes.length;
     tagBaseline[path] = decoder.decode(bytes);
   }
-  const result = editProjectContent({ files: content.files, baseline: content.baseline, tagBaseline,
-    operations: [...operations], ...(eventPath !== undefined && { eventPath }) });
+  const result = editProjectContent({ files: content.files, baseline: content.baseline, tagBaseline, operations: [...operations] });
   if (result.diagnostics.some(({ severity }) => severity === "error")) {
-    return { edits: [], diagnostics: result.diagnostics, sources: {}, eventImports: result.eventImports };
+    return { edits: [], diagnostics: result.diagnostics, sources: {} };
   }
-  return { ...await planContentChanges(content, result), eventImports: result.eventImports };
+  return planContentChanges(content, result);
 }
 
 async function planContentChanges<T extends { severity: "error" | "warning"; message: string; path?: string }>(
