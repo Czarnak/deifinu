@@ -1,4 +1,5 @@
 mod editor;
+mod usage;
 
 use anyhow::{Context, Result, ensure};
 use clap::{Parser, Subcommand};
@@ -16,9 +17,10 @@ use std::process::ExitCode;
 #[derive(Parser)]
 #[command(
     name = "deifinu-cli",
-    version,
-    about = "Inspect and edit WinCC Unified screens offline.",
-    after_help = "Exit codes: 0 success, 1 operation failed, 2 invalid arguments."
+    no_binary_name = true,
+    disable_help_flag = true,
+    disable_help_subcommand = true,
+    disable_version_flag = true
 )]
 struct Cli {
     #[command(subcommand)]
@@ -393,40 +395,16 @@ impl Command {
     }
 }
 
-// Preserve structured command contracts even when clap rejects the input
-// before dispatch. Human-readable usage stays on stderr.
-fn usage_result(args: &[OsString]) {
-    let first = args.first().and_then(|v| v.to_str()).unwrap_or_default();
-    let second = args.get(1).and_then(|v| v.to_str()).unwrap_or_default();
-    let command = match (first, second) {
-        ("vci", "bundle") if args.iter().any(|arg| arg == "--json") => {
-            println!(
-                "{}",
-                json!({"status":"usageError","code":"invalid-arguments","diagnostics":[]})
-            );
-            return;
-        }
-        ("render" | "check" | "diff", _) => first.to_owned(),
-        ("project", "create" | "inspect")
-        | ("edit", "apply" | "undo" | "screen-file")
-        | ("describe", "item-type")
-        | ("tia", "plan" | "verify") => format!("{first} {second}"),
-        _ => return,
-    };
-    println!(
-        "{}",
-        json!({"contract":"1.0","command":command,"ok":false,"changed":[],"hash":null,
-        "diagnostics":[{"severity":"error","code":"invalid_arguments","message":format!("Invalid arguments for {command}. See deifinu-cli --help.")}],"data":null})
-    );
-}
-
 fn main() -> ExitCode {
-    let cli = Cli::try_parse().unwrap_or_else(|error| {
-        if error.exit_code() == 2 {
-            usage_result(&std::env::args_os().skip(1).collect::<Vec<_>>());
-        }
-        error.exit()
-    });
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let [flag] = args.as_slice()
+        && (flag == "--help" || flag == "-h" || flag == "help")
+    {
+        return usage::help().unwrap_or(ExitCode::FAILURE);
+    }
+    let Ok(cli) = Cli::try_parse_from(&args) else {
+        return usage::invalid(&args).unwrap_or(ExitCode::FAILURE);
+    };
     match cli.command.run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

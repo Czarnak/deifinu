@@ -30,8 +30,9 @@ synthetic fixtures directly from this repository. It retains the property conver
 helpers and Windows language ID data needed to read the saved engineering sources.
 Project JavaScript is parsed as text and is never executed.
 
-- Command parsing, help, output, doctor and startup still follow the historical
-  candidate. Its version, paths and diagnostics may differ from the installed CLI.
+- Help describes the target CLI contract, including operations still unavailable
+  in this candidate. Command parsing, output, doctor and startup remain incomplete.
+  The version, paths and diagnostics may differ from the installed CLI.
 - VCI, RDF, faceplates, project intake, inspection and edits need comparison with
   the current desktop. Newer workspace limits and guard behavior need verification.
 - There is no native renderer, desktop executable, worker launcher or live transport

@@ -28,6 +28,81 @@ fn workspace(root: &Path) {
 }
 
 #[test]
+fn global_help_and_usage_errors_follow_the_managed_stream_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let help = run(cwd, &["--help"], 0);
+    assert!(help.stdout.starts_with(b"Usage:\n  deifinu-cli doctor"));
+    assert!(help.stderr.is_empty());
+    for args in [["-h"], ["help"]] {
+        let output = run(cwd, &args, 0);
+        assert_eq!(output.stdout, help.stdout);
+        assert!(output.stderr.is_empty());
+    }
+    for args in [
+        &[][..],
+        &["--version"],
+        &["-V"],
+        &["help", "doctor"],
+        &["doctor", "--help"],
+        &["vci", "help"],
+        &["unknown"],
+    ] {
+        let output = run(cwd, args, 2);
+        assert_eq!(output.stderr, help.stdout, "{args:?}");
+        assert!(output.stdout.is_empty());
+    }
+    let failure = run(cwd, &["vci", "bundle", "--json"], 2);
+    assert_eq!(failure.stderr, help.stdout);
+    assert_eq!(
+        json_result(failure),
+        json!({"status":"usageError","code":"invalid-arguments","diagnostics":[]})
+    );
+    assert!(fs::read_dir(cwd).unwrap().next().is_none());
+}
+
+#[test]
+fn malformed_editor_commands_emit_one_structured_error_without_usage_text() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, name, message) in [
+        (
+            &["describe", "item-type"][..],
+            "describe item-type",
+            "Use describe item-type <VCI-object-type>.",
+        ),
+        (
+            &["project", "inspect", "Lab", "--kind", "other"],
+            "project inspect",
+            "Invalid arguments for project inspect. See deifinu-cli --help.",
+        ),
+        (
+            &["edit", "screen-file"],
+            "edit screen-file",
+            "Use edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run).",
+        ),
+        (
+            &["check", "--help"],
+            "check",
+            "Invalid arguments for check. See deifinu-cli --help.",
+        ),
+    ] {
+        let output = run(dir.path(), args, 2);
+        assert!(output.stderr.is_empty(), "{args:?}");
+        assert_eq!(
+            json_result(output),
+            json!({
+                "contract":"1.0","command":name,"ok":false,"changed":[],"hash":null,"data":null,
+                "diagnostics":[{
+                    "severity":"error","code":"invalid_arguments","message":message,
+                    "screen":null,"item":null,"property":null,"value":null,"suggestion":null
+                }]
+            })
+        );
+    }
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
 fn usage_and_doctor_have_stable_exit_codes_and_streams() {
     let cwd = tempfile::tempdir().unwrap();
     let help = run(cwd.path(), &["--help"], 0);
@@ -226,7 +301,7 @@ fn offline_candidate_rejects_worker_and_live_commands_before_dispatch() {
     for args in [&["worker", "ping"][..], &capture[..]] {
         let rejected = run(dir.path(), args, 2);
         assert!(rejected.stdout.is_empty());
-        assert!(String::from_utf8_lossy(&rejected.stderr).contains("unrecognized subcommand"));
+        assert!(rejected.stderr.starts_with(b"Usage:"));
         assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
     }
 }
@@ -236,7 +311,7 @@ fn offline_candidate_rejects_render_without_publishing() {
     let dir = tempfile::tempdir().unwrap();
     let args = ["render", "bundle", "--screen", "Main", "--out", "main.png"];
     let rejected = run(dir.path(), &args, 2);
-    assert!(String::from_utf8_lossy(&rejected.stderr).contains("unrecognized subcommand"));
+    assert!(rejected.stderr.is_empty());
     let report = json_result(rejected);
     assert_eq!(report["command"], "render");
     assert_eq!(report["ok"], false);
