@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { compare, decode, offline, selectCases } from "./contract.mjs";
+import { assertDistinct, compare, decode, normalizeManifest, offline, selectCases } from "./contract.mjs";
 import commands from "./commands.json" with { type: "json" };
 
 test("the ledger describes every managed command and declares five timed workflows", () => {
@@ -63,4 +63,22 @@ test("missing cases on both sides cannot pass", () => {
 test("stream decoding rejects bad UTF-8 and preserves a BOM and line endings", () => {
   assert.throws(() => decode(Buffer.of(0xff)));
   assert.equal(decode(Buffer.from("\ufeffé\r\n")), "\ufeffé\r\n");
+});
+
+test("a candidate cannot be a copy or managed alias of the reference", () => {
+  const reference = { file: "a/cli.exe", hash: "host", files: { "cli.dll": "assembly" } };
+  const dll = { file: "b/cli.dll", hash: "assembly", files: {} };
+  assertDistinct(reference, { file: "b/cli.exe", hash: "rust", files: {} });
+  assert.throws(() => assertDistinct(reference, reference), /same CLI/);
+  assert.throws(() => assertDistinct(reference, { ...reference, file: "b/cli.exe" }), /same CLI/);
+  assert.throws(() => assertDistinct(reference, dll), /same CLI/);
+  assert.throws(() => assertDistinct(dll, reference), /same CLI/);
+});
+
+test("only valid zoned creation times can vary in a generated manifest", () => {
+  const manifest = date => normalizeManifest(Buffer.from(JSON.stringify({ createdAt: date, v: 42 })));
+  assert.equal(manifest("2026-02-28T15:22:19.1234567+01:00"), manifest("2024-02-29T04:05:06Z"));
+  for (const bad of ["2026-02-28", "2026-02-28T04:05:06", "2026-02-29T04:05:06Z", "2026-02-28T24:00:00Z"]) {
+    assert.throws(() => manifest(bad));
+  }
 });

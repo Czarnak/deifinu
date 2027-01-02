@@ -1,12 +1,26 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import commands from "./commands.json" with { type: "json" };
 
 export const offline = commands.filter(c => c.environment === "offline");
 export const decode = bytes => new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
 export const digest = data => createHash("sha256").update(data).digest("hex");
+
+function implementation(target) {
+  const { name, ext } = parse(target.file);
+  if (ext.toLowerCase() === ".exe") {
+    const sibling = Object.keys(target.files).find(path => path.toLowerCase() === name.toLowerCase() + ".dll");
+    if (sibling) return target.files[sibling];
+  }
+  return target.hash;
+}
+
+export function assertDistinct(reference, candidate) {
+  assert.notEqual(reference.hash, candidate.hash, "Both targets identify the same CLI");
+  assert.notEqual(implementation(reference), implementation(candidate), "Both targets identify the same CLI");
+}
 
 export function selectCases(ids) {
   if (!ids.length) return offline;
@@ -31,12 +45,15 @@ export function compare(ids, reference, candidate) {
   }
 }
 
-function normalizeManifest(bytes) {
+export function normalizeManifest(bytes) {
   // Retain every other byte, including whitespace, order and UTF-8 markers.
   const text = decode(bytes);
   const created = JSON.parse(text).createdAt;
   assert.equal(typeof created, "string");
+  assert.match(created, /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i);
   assert(Number.isFinite(Date.parse(created)));
+  const date = created.slice(0, 10);
+  assert.equal(new Date(date).toISOString().slice(0, 10), date);
   return text.replace(/("createdAt"\s*:\s*")[^"]+(")/, "$1{time}$2");
 }
 

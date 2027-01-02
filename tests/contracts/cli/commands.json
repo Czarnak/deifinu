@@ -271,7 +271,7 @@
     "json": true,
     "bench": true,
     "response": "Report the saved changes, package hash and diagnostics.",
-    "effects": "Create .editor/write.lock, update the Overview source and record undo history. Preserve the baseline."
+    "effects": "Create .editor/write.lock, update the Overview source and projection, and record undo history. Preserve the baseline."
   },
   {
     "id": "project-apply-live",

@@ -6,14 +6,14 @@ import { join, resolve, extname, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { prepareFixture } from "./fixtures.mjs";
-import { compare, decode, digest, snapshot, selectCases, observation } from "./contract.mjs";
+import { assertDistinct, compare, decode, digest, snapshot, selectCases, observation } from "./contract.mjs";
 
 const { values } = parseArgs({ options: {
   reference: { type: "string" }, candidate: { type: "string" }, out: { type: "string" },
   case: { type: "string", multiple: true }, samples: { type: "string" },
 } });
 const samples = Number(values.samples ?? 0);
-assert(Number.isSafeInteger(samples) && samples >= 0);
+assert(values.samples === undefined || (Number.isSafeInteger(samples) && samples > 0));
 assert(values.out && values.reference, "Specify --reference and a new --out directory");
 let cases = selectCases(values.case ?? []);
 if (samples) {
@@ -33,7 +33,10 @@ function identify(path) {
   return { file, extension, hash: digest(readFileSync(file)), files };
 }
 const targets = { reference: identify(values.reference) };
-if (values.candidate) targets.candidate = identify(values.candidate);
+if (values.candidate !== undefined) {
+  targets.candidate = identify(values.candidate);
+  assertDistinct(targets.reference, targets.candidate);
+}
 save(join(dir, "targets.json"), targets);
 const measure = fileURLToPath(new URL("./Measure-Cli.ps1", import.meta.url));
 
@@ -99,6 +102,10 @@ for (const size of samples ? ["small", "medium", "large"] : ["small"]) {
         save(join(evidence, "status.json"), metrics);
         assert.equal(metrics.exitCode, c.exitCode, [label, c.id, stderr, stdout].join(" ").slice(0, 900));
         results[c.id] = observation(c, root, metrics.exitCode, stdout, stderr, hash);
+        if (baseline) {
+          save(join(evidence, "observation.json"), results[c.id]);
+          compare([c.id], { [c.id]: baseline[c.id] }, { [c.id]: results[c.id] });
+        }
         if (samples) (timings[label + "-" + c.id] ??= []).push(metrics);
         rmSync(root, { recursive: true });
       }
