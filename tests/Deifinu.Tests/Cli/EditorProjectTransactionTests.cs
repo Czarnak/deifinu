@@ -86,11 +86,17 @@ public sealed class EditorProjectTransactionTests : IDisposable
             _ => project.MetadataBytes,
         };
         File.WriteAllBytes(metadata, before);
+        var source = fault == "replace" ? Bytes("old source") : null;
+        if (source is not null)
+        {
+            Directory.CreateDirectory(project.Resolve("source"));
+            File.WriteAllBytes(project.Resolve(Created), source);
+        }
         using var transaction = EditorProjectTransaction.Open(project.Root);
         Assert.Throws<Interrupted>(() =>
             transaction.Commit(
                 [
-                    new(Created, null, Bytes("new source")),
+                    new(Created, source, Bytes("new source")),
                     new(EditorProject.MetadataFile, before, project.SerializeDrafts([])),
                 ],
                 checkpoint: (file, applied) =>
@@ -137,6 +143,33 @@ public sealed class EditorProjectTransactionTests : IDisposable
         Assert.True(File.Exists(project.Resolve(".editor/write.lock")));
         using var transaction = EditorProjectTransaction.Open(root);
         Assert.Equal(project.MetadataBytes, EditorProject.Open(root).MetadataBytes);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void MissingMetadataRecoveryCanRetryAfterALockedBackup(bool replacement)
+    {
+        var project = InterruptMetadataReplacement(false, replacement ? "replace" : null);
+        if (replacement)
+            File.WriteAllText(project.Resolve(Created), "old source");
+        else
+            File.Delete(project.Resolve(Created));
+        using (File.OpenRead(project.Resolve(Journal + "1.before")))
+        {
+            Assert.Throws<IOException>(() => EditorProject.RequireProjectRoot(project.Root));
+        }
+        Assert.Equal(
+            replacement ? "old source" : "",
+            File.ReadAllText(project.Resolve(Journal + "0.stage"))
+        );
+        File.WriteAllText(project.Resolve(Created), "new external file");
+
+        var root = EditorProject.RequireProjectRoot(project.Root);
+
+        Assert.Equal(project.MetadataBytes, EditorProject.Open(root).MetadataBytes);
+        Assert.Equal("new external file", File.ReadAllText(project.Resolve(Created)));
+        Assert.False(Directory.Exists(project.Resolve(".editor/transaction")));
     }
 
     [Theory]

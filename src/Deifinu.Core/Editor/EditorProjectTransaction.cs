@@ -437,10 +437,29 @@ internal sealed class EditorProjectTransaction : IDisposable
                     _ => null,
                 };
             }
-            if (expected is null || !File.Exists(entry) || HashFile(JournalPath(name)) != expected)
+            if (expected is not null && File.Exists(entry))
             {
-                throw new InvalidDataException("The interrupted save has unexpected files.");
+                var hash = HashFile(JournalPath(name));
+                if (hash == expected)
+                {
+                    continue;
+                }
+
+                // A previous rollback may have re-established the unpublished
+                // state. This marker never authorizes touching the target again.
+                if (
+                    (uint)i < (uint)items.Length
+                    && name == $"{i}.stage"
+                    && hash == (items[i].BeforeHash ?? Hash([]))
+                    && !Path.Exists(Before(i))
+                    && !Path.Exists(JournalPath($"{i}.restore"))
+                    && !Path.Exists(JournalPath($"{i}.displaced"))
+                )
+                {
+                    continue;
+                }
             }
+            throw new InvalidDataException("The interrupted save has unexpected files.");
         }
     }
 
