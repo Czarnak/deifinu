@@ -138,6 +138,11 @@ fn integration(
         Integration::Probe { allow: false, .. } => {
             "Error: probe-defaults creates and deletes a screen, which leaves the project modified. Run it only in a disposable project, and pass --allow-project-changes."
         }
+        Integration::Verify(request) => {
+            let report = request.report();
+            write!(std::io::stdout().lock(), "{report}{}", usage::EOL)?;
+            return Ok(u8::from(report["ok"] != true));
+        }
         Integration::Plan {
             project,
             export,

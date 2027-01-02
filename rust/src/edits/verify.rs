@@ -497,8 +497,7 @@ impl<'a> Builder<'a, '_> {
         if object_type == "HmiGroup"
             && properties
                 .get("RotationAngle")
-                .and_then(Field::scalar)
-                .is_none_or(|v| v == 0 || v.is_null())
+                .is_none_or(|field| field.scalar().is_some_and(|v| v == 0 || v.is_null()))
         {
             properties.remove("RotationAngle");
             if properties

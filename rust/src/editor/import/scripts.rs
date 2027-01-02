@@ -9,6 +9,8 @@ use anyhow::{Result, bail, ensure};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub(super) mod verify;
+
 const FOLDER: &str = "Scripts/";
 const METADATA: &str = ".hmi.yml";
 const MODULE: &str = ".hmi.js";

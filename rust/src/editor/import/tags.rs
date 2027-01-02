@@ -4,6 +4,7 @@ mod payload;
 mod table;
 #[cfg(test)]
 mod tests;
+pub(super) mod verify;
 
 use super::Inputs;
 use super::model::{Action, AssetPlan, AssetStamp, Diagnostic, FileVersion};

@@ -1,10 +1,11 @@
 use super::{Source, collision_key};
+use crate::editor::import::yaml;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 pub(super) const GROUPS: [&str; 3] = ["SimpleTags", "StructureTags", "ArrayTags"];
-const BINDINGS: [&str; 4] = ["Connection", "Address", "SymbolicAddress", "PlcTag"];
+pub(super) const BINDINGS: [&str; 4] = ["Connection", "Address", "SymbolicAddress", "PlcTag"];
 
 #[derive(Default)]
 pub(super) struct Table {
@@ -16,7 +17,8 @@ pub(super) struct Tag {
     pub name: String,
     pub key: String,
     group: &'static str,
-    fields: Map<String, Value>,
+    pub(super) fields: Map<String, Value>,
+    annotations: yaml::Tags,
 }
 
 impl Table {
@@ -29,7 +31,7 @@ impl Table {
         // Compare SIMATIC scalar spellings, not the viewer's interpreted
         // booleans and numbers. Quoting alone does not change a value.
         let text = crate::vci::decode_text(file.bytes).context("Invalid tag table encoding.")?;
-        let mut root = super::payload::document(&text, None)?;
+        let (mut root, mut annotations) = yaml::annotated(&text)?;
         if let Some(tables) = root.get("TagTables") {
             let name = file.name();
             ensure!(
@@ -42,6 +44,7 @@ impl Table {
                 "'{path}' does not contain one tag table whose name matches the file."
             );
             root = root["TagTables"][name].take();
+            annotations = annotations.take("TagTables").take(name);
         }
         ensure!(
             root.is_object() && !BINDINGS.iter().any(|key| root.get(*key).is_some()),
@@ -56,6 +59,7 @@ impl Table {
             let Value::Object(members) = members.take() else {
                 bail!("'{path}' has an invalid {group} mapping.");
             };
+            let mut group_tags = annotations.take(group);
             for (name, value) in members {
                 let key = collision_key(&name);
                 let Value::Object(fields) = value else {
@@ -70,6 +74,7 @@ impl Table {
                     "'{path}' contains an invalid or ambiguous HMI tag name."
                 );
                 table.rows.push(Tag {
+                    annotations: group_tags.take(&name),
                     name,
                     key,
                     group,
@@ -103,18 +108,32 @@ impl Tag {
         }
         let matches = |a: &Self, b: &Self| {
             a.fields.iter().all(|(key, value)| {
-                BINDINGS.contains(&key.as_str()) || b.fields.get(key) == Some(value)
+                BINDINGS.contains(&key.as_str())
+                    || (b.fields.get(key) == Some(value)
+                        && a.annotations.get(key) == b.annotations.get(key))
             })
         };
-        a.fields == b.fields || (a.internal() && b.internal() && matches(a, b) && matches(b, a))
+        (a.fields == b.fields && a.annotations == b.annotations)
+            || (a.internal() && b.internal() && matches(a, b) && matches(b, a))
     }
 
-    fn actual(&self, field: &str) -> Option<&Value> {
-        self.fields.get(field).or_else(|| match field {
-            "InitialValue" => self.fields.get("StartValue"),
-            "StartValue" => self.fields.get("InitialValue"),
-            _ => None,
-        })
+    fn actual_key<'a>(&self, field: &'a str) -> &'a str {
+        if self.fields.contains_key(field) {
+            return field;
+        }
+        match field {
+            "InitialValue" => "StartValue",
+            "StartValue" => "InitialValue",
+            _ => field,
+        }
+    }
+
+    pub(super) fn actual(&self, field: &str) -> Option<&Value> {
+        self.fields.get(self.actual_key(field))
+    }
+
+    pub(super) fn same_annotation(&self, field: &str, read: &Self) -> bool {
+        self.annotations.get(field) == read.annotations.get(read.actual_key(field))
     }
 
     pub fn valid_change(&self, previous: Option<&Self>) -> bool {

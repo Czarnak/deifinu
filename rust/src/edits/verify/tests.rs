@@ -23,6 +23,20 @@ fn differences(before: &Value, after: &Value) -> Vec<Value> {
 }
 
 #[test]
+fn malformed_group_rotation_is_not_an_absent_or_zero_angle() {
+    let group = |angle: &str| {
+        json!({"source":format!(
+            "#Version: 2.0\nScreens:\n  Main:\n    ObjectType: HmiScreen\n    Layers:\n      Layer_0:\n        ObjectType: HmiLayerPart\n        Items:\n          Group:\n            ObjectType: HmiGroup\n{angle}"
+        )})
+    };
+    let before = group("");
+    assert!(differences(&before, &group("            RotationAngle: 0\n")).is_empty());
+    let issues = differences(&before, &group("            RotationAngle: [45]\n"));
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0]["property"], "RotationAngle");
+}
+
+#[test]
 fn export_renames_follow_calls_and_leave_shadowed_names_alone() {
     let original = package(
         "run",

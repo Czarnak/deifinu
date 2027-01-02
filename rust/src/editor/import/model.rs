@@ -1,8 +1,8 @@
 //! Managed VciImportPlan wire model. Declaration order is significant for
 //! the default System.Text.Json bytes in both plan identity computations.
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileHashes {
     pub screen: String,
@@ -12,31 +12,33 @@ pub struct FileHashes {
     pub trigger_module: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileVersion {
     pub path: String,
     pub sha256: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenStamp {
     pub name: String,
     pub source_path: String,
     pub files: FileHashes,
+    #[serde(default)]
     pub has_known_unexported_content: bool,
+    #[serde(default)]
     pub has_nested_groups: bool,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Candidate {
     pub edited: ScreenStamp,
     pub baseline: Option<ScreenStamp>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Diagnostic {
     pub code: String,
@@ -44,7 +46,7 @@ pub struct Diagnostic {
     pub source_path: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScreenPlan {
     pub edited: ScreenStamp,
@@ -56,7 +58,7 @@ pub struct ScreenPlan {
     pub changed_target_files: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetStamp {
     pub kind: String,
@@ -65,7 +67,7 @@ pub struct AssetStamp {
     pub files: Vec<FileVersion>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AssetPlan {
     pub edited: AssetStamp,
@@ -77,7 +79,7 @@ pub struct AssetPlan {
     pub changes: Vec<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
     pub version: u32,
@@ -91,10 +93,12 @@ pub struct Plan {
     pub assets: Option<Vec<AssetPlan>>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Action {
     Blocked = 0,
     Create = 1,
+    Replace = 2,
 }
 
 impl Serialize for Action {

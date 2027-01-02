@@ -5,6 +5,8 @@ mod planner;
 mod screens;
 mod scripts;
 mod tags;
+pub mod verify;
+mod yaml;
 
 use super::{Project, ProjectEdit, paths};
 use crate::{vci::Workspace, wire};

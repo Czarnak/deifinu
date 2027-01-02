@@ -1,6 +1,6 @@
 //! Offline editing commands use contract 1.0 JSON on stdout.
 use super::usage::EOL;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use deifinu::{
     batch::{self, Plan},
     bundle::array,
@@ -31,8 +31,6 @@ pub enum EditorCommand {
     },
     /// Show supported properties and events.
     Describe(DescribeCommand),
-    /// Compare a project or single screen with exported files offline.
-    Tia(TiaCommand),
 }
 
 pub enum ProjectCommand {
@@ -71,10 +69,6 @@ pub enum DescribeCommand {
     ItemType { item_type: String },
 }
 
-pub enum TiaCommand {
-    Verify { expected: PathBuf, actual: PathBuf },
-}
-
 #[derive(Default)]
 struct Report {
     diagnostics: Vec<Value>,
@@ -94,11 +88,7 @@ impl Report {
     }
 
     fn error(command: &str, error: &anyhow::Error, hash: Option<String>) -> Self {
-        let code = if command == "tia verify" {
-            "tia_verify_failed"
-        } else {
-            editor::error_code(error)
-        };
+        let code = editor::error_code(error);
         let message = match code {
             "invalid_json" if command == "edit screen-file" => {
                 "Could not read the edit batch or the editor response as JSON.".to_owned()
@@ -218,19 +208,12 @@ impl EditorCommand {
             Self::Diff { .. } => "diff",
             Self::Check { .. } => "check",
             Self::Describe(_) => "describe item-type",
-            Self::Tia(TiaCommand::Verify { .. }) => "tia verify",
         };
         let mut report = self
             .execute(output_check)
             .unwrap_or_else(|error| Report::error(command, &error, None));
-        if command != "tia verify" {
-            report.diagnostics = report.diagnostics.iter().map(editor_diagnostic).collect();
-        }
-        let ok = if command == "tia verify" {
-            report.diagnostics.is_empty()
-        } else {
-            report.diagnostics.iter().all(|d| d["severity"] != "error")
-        };
+        report.diagnostics = report.diagnostics.iter().map(editor_diagnostic).collect();
+        let ok = report.diagnostics.iter().all(|d| d["severity"] != "error");
         let mut response = json!({
             "contract":"1.0","command":command,"ok":ok,"changed":report.changed,
             "hash":report.hash,"diagnostics":report.diagnostics
@@ -335,9 +318,6 @@ impl EditorCommand {
                     ));
                 }
             }
-            Self::Tia(TiaCommand::Verify { expected, actual }) => {
-                return verify(&expected, &actual);
-            }
         }
         Ok(report)
     }
@@ -405,53 +385,4 @@ fn check_screen(path: &Path, screen: Option<&str>) -> Result<Vec<Value>> {
         .as_array()
         .context("Invalid import diagnostics.")?
         .clone())
-}
-
-fn verify(expected: &Path, actual: &Path) -> Result<Report> {
-    let mut remaining = 64 * 1024 * 1024usize;
-    let mut package = |path: &Path, required: bool| -> Result<Value> {
-        let stem = batch::screen_stem(
-            path.file_name()
-                .and_then(|s| s.to_str())
-                .context("Missing screen name")?,
-        )?;
-        if !required && !path.try_exists()? {
-            return Ok(Value::Null);
-        }
-        let mut files = batch::screen_files(path)?;
-        for value in files
-            .as_object()
-            .context("Invalid screen package.")?
-            .values()
-        {
-            remaining = remaining
-                .checked_sub(value.as_str().map_or(0, str::len))
-                .context("Screen comparison exceeds 64 MiB.")?;
-        }
-        files["sourceStem"] = json!(stem);
-        Ok(files)
-    };
-    let request = json!({"expected":package(expected,true)?,"actual":package(actual,false)?});
-    let result = edits::verify_screen(&request)?;
-    let source = expected.file_name().and_then(|s| s.to_str());
-    let name = &result["screen"];
-    let mut diagnostics = array(&result["differences"]).to_vec();
-    ensure!(
-        result["differences"].is_array()
-            && result["equal"] == diagnostics.is_empty()
-            && (!diagnostics.is_empty() || name.as_str().is_some_and(|s| !s.trim().is_empty()))
-            && diagnostics.iter().all(|d| ["code", "message"]
-                .iter()
-                .all(|key| d[*key].as_str().is_some_and(|s| !s.trim().is_empty()))),
-        "Invalid screen comparison."
-    );
-    for issue in &mut diagnostics {
-        issue["screen"] = name.clone();
-        issue["sourcePath"] = json!(source);
-    }
-    Ok(Report {
-        diagnostics,
-        data: json!({"screens":[{"name":name,"sourcePath":source,"equal":result["equal"]}]}),
-        ..Report::default()
-    })
 }

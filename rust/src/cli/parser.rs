@@ -1,7 +1,8 @@
 //! Parse commands before acquiring any project, worker or output resource.
 //! Options are positional where the public grammar requires them to be.
-use super::editor::{DescribeCommand, EditCommand, EditorCommand, ProjectCommand, TiaCommand};
+use super::editor::{DescribeCommand, EditCommand, EditorCommand, ProjectCommand};
 use super::{Command, Faceplates, Graphics, Vci};
+use deifinu::editor::import::verify::Request;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -22,10 +23,7 @@ pub enum Integration {
         output: PathBuf,
         screens: Vec<String>,
     },
-    Verify {
-        handoff: PathBuf,
-        export: PathBuf,
-    },
+    Verify(Request),
     Ping,
     Portals,
     Devices {
@@ -142,10 +140,20 @@ pub(super) fn parse(input: &[OsString]) -> Option<Command> {
         ["tia", "verify", handoff, "--target-export", export]
             if valid(handoff) && valid(export) =>
         {
-            Command::Integration(Integration::Verify {
+            Command::Integration(Integration::Verify(Request::Handoff {
                 handoff: handoff.into(),
                 export: export.into(),
-            })
+            }))
+        }
+        ["tia", "verify", a, "--actual", b]
+            if [a, b]
+                .iter()
+                .all(|s| valid(s) && s.to_ascii_lowercase().ends_with(".screen.hmi.yml")) =>
+        {
+            Command::Integration(Integration::Verify(Request::Screen {
+                expected: a.into(),
+                actual: b.into(),
+            }))
         }
         _ => Command::Editor(editor(args)?),
     })
@@ -157,16 +165,6 @@ fn editor(args: &[&str]) -> Option<EditorCommand> {
         ["describe", "item-type", name] if valid(name) => {
             Some(Describe(DescribeCommand::ItemType {
                 item_type: name.to_string(),
-            }))
-        }
-        ["tia", "verify", a, "--actual", b]
-            if [a, b]
-                .iter()
-                .all(|s| valid(s) && s.to_ascii_lowercase().ends_with(".screen.hmi.yml")) =>
-        {
-            Some(Tia(TiaCommand::Verify {
-                expected: a.into(),
-                actual: b.into(),
             }))
         }
         ["project", "create", project, rest @ ..] if valid(project) => {

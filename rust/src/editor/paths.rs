@@ -6,7 +6,7 @@ use std::path::Component;
 #[cfg(test)]
 mod tests;
 
-fn check_metadata(meta: &fs::Metadata) -> Result<()> {
+pub(super) fn check_metadata(meta: &fs::Metadata) -> Result<()> {
     ensure!(
         meta.is_file() || meta.is_dir(),
         "Project paths must not use links or special files."
