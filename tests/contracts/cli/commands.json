@@ -383,5 +383,35 @@
     "json": true,
     "response": "Return an invalid_arguments editor diagnostic when the type is omitted.",
     "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "screen-file-missing",
+    "kind": "EditScreenFile",
+    "args": ["edit", "screen-file"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return an invalid_arguments editor diagnostic without a data field.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "tia-plan-missing",
+    "kind": "TiaPlan",
+    "args": ["tia", "plan"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return an invalid_arguments plan diagnostic with a null sourcePath.",
+    "effects": "No changes to project or fixture files."
+  },
+  {
+    "id": "tia-verify-missing",
+    "kind": "TiaVerify",
+    "args": ["tia", "verify"],
+    "environment": "offline",
+    "exitCode": 2,
+    "json": true,
+    "response": "Return an invalid_arguments verification diagnostic with null location and comparison fields.",
+    "effects": "No changes to project or fixture files."
   }
 ]

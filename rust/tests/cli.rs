@@ -76,11 +76,6 @@ fn malformed_editor_commands_emit_one_structured_error_without_usage_text() {
             "Invalid arguments for project inspect. See deifinu-cli --help.",
         ),
         (
-            &["edit", "screen-file"],
-            "edit screen-file",
-            "Use edit screen-file <source> --ops <batch.json> (--out <new-directory> | --dry-run).",
-        ),
-        (
             &["check", "--help"],
             "check",
             "Invalid arguments for check. See deifinu-cli --help.",
@@ -98,6 +93,57 @@ fn malformed_editor_commands_emit_one_structured_error_without_usage_text() {
                 }]
             })
         );
+    }
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn malformed_screen_and_tia_commands_preserve_their_own_diagnostic_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    for (args, fields) in [
+        (
+            ["edit", "screen-file"],
+            &["screen", "item", "property", "value", "suggestion"][..],
+        ),
+        (["tia", "plan"], &["sourcePath"][..]),
+        (
+            ["tia", "verify"],
+            &[
+                "screen",
+                "sourcePath",
+                "path",
+                "item",
+                "property",
+                "language",
+                "expected",
+                "actual",
+            ][..],
+        ),
+    ] {
+        let output = run(dir.path(), &args, 2);
+        assert!(output.stderr.is_empty());
+        let report = json_result(output);
+        assert_eq!(report["command"], args.join(" "));
+        assert_eq!(
+            report.get("data"),
+            if args[0] == "edit" {
+                None
+            } else {
+                Some(&Value::Null)
+            }
+        );
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["severity"], "error");
+        assert_eq!(diagnostic["code"], "invalid_arguments");
+        assert!(diagnostic["message"].as_str().unwrap().starts_with("Use "));
+        assert_eq!(diagnostic.as_object().unwrap().len(), fields.len() + 3);
+        for field in fields {
+            assert_eq!(
+                diagnostic.get(*field),
+                Some(&Value::Null),
+                "{args:?} {field}"
+            );
+        }
     }
     assert!(fs::read_dir(dir.path()).unwrap().next().is_none());
 }

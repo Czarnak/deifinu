@@ -29,12 +29,12 @@ pub(super) fn invalid(args: &[OsString]) -> io::Result<ExitCode> {
         | ("describe", "item-type")
         | ("tia", "plan" | "verify") => format!("{first} {second}"),
         _ => {
+            usage(io::stderr().lock())?;
             if (first, second) == ("vci", "bundle") && args.iter().any(|arg| arg == "--json") {
                 let report =
                     json!({"status":"usageError","code":"invalid-arguments","diagnostics":[]});
                 write!(io::stdout().lock(), "{report}{EOL}")?;
             }
-            usage(io::stderr().lock())?;
             return Ok(code);
         }
     };
@@ -46,14 +46,28 @@ pub(super) fn invalid(args: &[OsString]) -> io::Result<ExitCode> {
         "tia verify" => "Use tia verify <approved-folder> --target-export <folder> or tia verify <expected.screen.hmi.yml> --actual <fresh.screen.hmi.yml>.".into(),
         _ => format!("Invalid arguments for {command}. See deifinu-cli --help."),
     };
-    let report = json!({
-        "contract":"1.0", "command":command, "ok":false, "changed":[], "hash":null,
-        "diagnostics":[{
+    // The managed commands have three distinct diagnostic record types.
+    let diagnostic = match command.as_str() {
+        "tia plan" => json!({
+            "severity":"error", "code":"invalid_arguments", "message":message, "sourcePath":null
+        }),
+        "tia verify" => json!({
+            "code":"invalid_arguments", "message":message, "screen":null, "sourcePath":null,
+            "path":null, "item":null, "property":null, "language":null,
+            "expected":null, "actual":null, "severity":"error"
+        }),
+        _ => json!({
             "severity":"error", "code":"invalid_arguments", "message":message,
             "screen":null, "item":null, "property":null, "value":null, "suggestion":null
-        }],
-        "data":null
+        }),
+    };
+    let mut report = json!({
+        "contract":"1.0", "command":command, "ok":false, "changed":[], "hash":null,
+        "diagnostics":[diagnostic]
     });
+    if command != "edit screen-file" {
+        report["data"] = serde_json::Value::Null;
+    }
     write!(io::stdout().lock(), "{report}{EOL}")?;
     Ok(code)
 }
