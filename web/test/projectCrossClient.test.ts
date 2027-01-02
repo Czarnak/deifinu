@@ -1,8 +1,7 @@
 // @vitest-environment node
-import { spawnSync } from "node:child_process";
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { readBundle, type BundleEntry, type OpenedBundle } from "../src/bundle";
@@ -13,6 +12,7 @@ import { planProjectScreenEdits } from "../src/editor/projectScreenEdits";
 import { planProjectScreenChange } from "../src/editor/projectScreens";
 import { browserProjectFromEntries } from "../src/editor/projectStorage";
 import { createProjectZip } from "../src/editor/projectZip";
+import { contractCli } from "./contractCli";
 
 const demo = fileURLToPath(new URL("../../examples/render-demo.deifinu/", import.meta.url));
 const screens = "DemoStation/DemoPanel/Screens/";
@@ -128,14 +128,12 @@ it("keeps viewer bundles distinct from editable ZIPs through copy, rename and de
   }
 });
 
-const cli = process.env.DEIFINU_CONTRACT_CLI;
-const webOnly = !cli && process.env.DEIFINU_REQUIRE_PRODUCER_CONTRACT !== "1";
+const cli = contractCli();
 
-it.skipIf(webOnly)("rejects stale CLI undo after a browser folder edit", async () => {
-  if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
+it.skipIf(cli.skip)("rejects stale CLI undo after a browser folder edit", async () => {
   const root = await mkdtemp(join(tmpdir(), "deifinu-project-interop-"));
   const run = (args: string[], error?: string) => {
-    const result = spawnSync("dotnet", [resolve(cli), ...args], { encoding: "utf8", timeout: 15_000, windowsHide: true });
+    const result = cli.spawn(args);
     if (result.error) throw result.error;
     expect(result.status, result.stderr + result.stdout).toBe(error ? 1 : 0);
     expect(JSON.parse(result.stdout)).toMatchObject(error

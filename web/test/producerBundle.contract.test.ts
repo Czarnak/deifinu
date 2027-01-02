@@ -1,8 +1,7 @@
-import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { entriesFromFileList, readBundle, type BundleEntry, type OpenedBundle } from "../src/bundle";
@@ -11,9 +10,10 @@ import { normalizeBundle } from "../src/render/normalize";
 import { buildViewScene } from "../src/render/view";
 import type { HostTransport } from "../src/transport";
 import { buildVciSession } from "../src/transport/vciSession";
+import { contractCli } from "./contractCli";
 
-const cli = process.env.DEIFINU_CONTRACT_CLI;
-const skipProducer = !cli && process.env.DEIFINU_REQUIRE_PRODUCER_CONTRACT !== "1";
+const cli = contractCli();
+const skipProducer = cli.skip;
 const screenPath = "Demo/Panel/Screens/Overview.screen.hmi.yml";
 const tagPath = "Demo/Panel/HMI tags/Demo.hmi.yml";
 const compiledName = "ExampleValve_V_1_0";
@@ -68,7 +68,6 @@ function fileSelection(folder: string, files: ReadonlyMap<string, Uint8Array<Arr
 }
 
 it.skipIf(skipProducer)("opens a synthetic CLI archive with the manifest, projection, faceplate and inventory contracts", async () => {
-  if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
   const expectedVersion = await productVersion();
   const root = await mkdtemp(join(tmpdir(), "deifinu-producer-contract-"));
   const workspace = join(root, "workspace");
@@ -77,7 +76,7 @@ it.skipIf(skipProducer)("opens a synthetic CLI archive with the manifest, projec
   const archive = join(root, "render.deifinu");
   const folder = join(root, "render-folder");
   const version = join(capture, "ExampleValve", "v1.0");
-  const run = (...args: string[]) => execFileSync("dotnet", [resolve(cli), ...args], { timeout: 15_000 });
+  const run = cli.run;
 
   try {
     await write(join(workspace, screenPath), `#Version: 2.0
@@ -252,9 +251,6 @@ async function withCompiledFixture(
     bundle: (output: string, archive: boolean) => Promise<OpenedBundle>;
   }) => Promise<void>,
 ): Promise<void> {
-  if (!cli) throw new Error("DEIFINU_CONTRACT_CLI must point to the built CLI DLL.");
-  const executable = resolve(cli);
-  expect((await stat(executable)).isFile()).toBe(true);
   for (const file of [
     "general/ChromIdentification.rdf", textLists, graphicLists, "general/textLibrary_2_1033.rdf",
     imageLibrary, "faceplates/faceplate_17.rdf", "faceplates/faceplate_18.rdf", "faceplates/faceplate_19.rdf",
@@ -269,7 +265,7 @@ async function withCompiledFixture(
   const registry = join(root, "registry");
   const expectedVersion = await productVersion();
   const cliArgs = (output: string, archive: boolean) => [
-    executable, "vci", "bundle", workspace, output, "--compiled", saved,
+    "vci", "bundle", workspace, output, "--compiled", saved,
     "--confirm-unverified-compiled", "--registry", registry, ...(archive ? ["--zip"] : []),
   ];
   const open = async (output: string, archive: boolean, schemaVersion = "0.5") => {
@@ -290,10 +286,10 @@ async function withCompiledFixture(
           await cp(join(compiledFixture, companion), join(workspace, dirname(screenPath), companion));
         }
       },
-      run: (...args) => execFileSync("dotnet", [executable, ...args], { encoding: "utf8", timeout: 15_000 }),
+      run: cli.run,
       open,
       bundle: (output, archive) => {
-        execFileSync("dotnet", cliArgs(output, archive), { timeout: 15_000 });
+        cli.run(...cliArgs(output, archive));
         return open(output, archive);
       },
     });
@@ -342,7 +338,7 @@ it.skipIf(skipProducer)("opens compiled graphics and lists from a folder and ZIP
   await withCompiledFixture(async ({ root, cliArgs, bundle }) => {
     const folderPath = join(root, "bundle-folder");
     const unconfirmed = cliArgs(folderPath, false).filter((option) => option !== "--confirm-unverified-compiled");
-    const refused = spawnSync("dotnet", unconfirmed, { encoding: "utf8", timeout: 15_000 });
+    const refused = cli.spawn(unconfirmed);
     expect(refused.error).toBeUndefined();
     expect(refused.status).toBe(1);
     expect(refused.stderr).toContain("Confirm this exact pair separately");
@@ -408,7 +404,7 @@ async function verifyGraphicIdentity() {
     await cp(join(identity, "excluded.rdf"), join(saved, imageLibrary));
     for (const archive of [false, true]) {
       const output = join(root, archive ? "excluded.deifinu" : "excluded");
-      const result = spawnSync("dotnet", [...cliArgs(output, archive), "--json"], { encoding: "utf8", timeout: 15_000 });
+      const result = cli.spawn([...cliArgs(output, archive), "--json"]);
       expect(result.error).toBeUndefined();
       expect(result.status).toBe(1);
       expect(JSON.parse(result.stdout)).toMatchObject({
@@ -469,7 +465,7 @@ it.skipIf(skipProducer)("rejects a missing required compiled image for folder an
     const folder = join(root, "rejected-folder");
     const newArchive = join(root, "rejected.deifinu");
     for (const [output, zip] of [[folder, false], [newArchive, true]] as const) {
-      const result = spawnSync("dotnet", [...cliArgs(output, zip), "--json"], { encoding: "utf8", timeout: 15_000 });
+      const result = cli.spawn([...cliArgs(output, zip), "--json"]);
       expect(result.error).toBeUndefined();
       expect(result.status).toBe(1);
       expect(result.stderr).toContain("Signals");
@@ -482,7 +478,7 @@ it.skipIf(skipProducer)("rejects a missing required compiled image for folder an
       expect(outcome).not.toHaveProperty("destination");
       await expect(stat(output)).rejects.toMatchObject({ code: "ENOENT" });
     }
-    expect(spawnSync("dotnet", cliArgs(archive, true), { timeout: 15_000 }).status).toBe(1);
+    expect(cli.spawn(cliArgs(archive, true)).status).toBe(1);
     expect(await readFile(archive)).toEqual(priorArchive);
   });
   await verifyGraphicIdentity();
@@ -501,8 +497,8 @@ it.skipIf(skipProducer)("reopens compiled nested faceplates with exact links in 
     run("faceplates", "register", registry, saved, "--review", inspection.review.token, "--type", "Outer_V_1_0");
     const folderPath = join(root, "faceplates-folder");
     const archivePath = join(root, "faceplates.deifinu");
-    run(...cliArgs(folderPath, false).slice(1));
-    run(...cliArgs(archivePath, true).slice(1));
+    run(...cliArgs(folderPath, false));
+    run(...cliArgs(archivePath, true));
     await rm(registry, { recursive: true });
 
     const folder = await open(folderPath, false, "0.6");
@@ -579,7 +575,7 @@ it.skipIf(skipProducer)("keeps distinct interface event signatures for two versi
     expect(inspection.review.diagnostics).toEqual([]);
     run("faceplates", "register", registry, saved, "--review", inspection.review.token);
     const output = join(root, "two-versions.deifinu");
-    run(...cliArgs(output, true).slice(1));
+    run(...cliArgs(output, true));
     const compiled = await open(output, true, "0.6");
     const instances = compiled.screens[0]?.root.children[0]?.children ?? [];
     expect(instances).toHaveLength(2);
