@@ -366,6 +366,39 @@ fn generated_handler_names_reserve_escaped_javascript_identifiers() {
 }
 
 #[test]
+fn pasting_distinguishes_typed_keys_from_quoted_screen_and_layer_names() {
+    let paste = |screen: &str, layer: &str| {
+        let source = SOURCE
+            .replace("Pump:", &format!("{screen}:"))
+            .replace("Layer_0:", &format!("{layer}:"));
+        json!([{
+            "op":"pasteItems", "layer":"Layer_0",
+            "clipboard":{"screen":"123", "source":source,
+                "items":[{"layer":"true","item":"Button"}]}
+        }])
+    };
+    blocked(
+        json!({}),
+        paste("123", "'true'"),
+        "invalid_clipboard_screen",
+    );
+    blocked(json!({}), paste("'123'", "true"), "item_not_found");
+    let result = success(json!({}), paste("'123'", "'true'"));
+    assert_eq!(items(&result)["Button_Copy"]["ObjectType"], "HmiButton");
+
+    let visibility = json!([{"op":"setLayerVisibility","layer":"123","visible":false}]);
+    blocked(
+        json!({"source":SOURCE.replace("Layer_2:", "123:")}),
+        visibility.clone(),
+        "layer_not_found",
+    );
+    success(
+        json!({"source":SOURCE.replace("Layer_2:", "'123':")}),
+        visibility,
+    );
+}
+
+#[test]
 fn pasting_validates_the_clipboard_item_names_before_copying() {
     let paste = |name: &str| {
         let source = SOURCE.replace("Center:", &format!("{name}:"));

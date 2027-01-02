@@ -295,24 +295,24 @@ fn charge(bytes: &mut usize, name: &str, copy: &Value) -> Result<()> {
 
 impl Edit<'_> {
     pub(super) fn paste(&mut self, screen: &mut Value, items: &[Item], op: &Value) -> Result<()> {
-        let layer = objects::layer_mut(screen, text(&op["layer"]))?;
+        let layer = self.layer_mut(screen, text(&op["layer"]))?;
         let clip = &op["clipboard"];
         let doc = yaml::parse(text(&clip["source"]))
             .map_err(|e| error("invalid_clipboard_screen", e.to_string()))?;
         let src = &doc["Screens"][text(&clip["screen"])];
-        if src["ObjectType"] != "HmiScreen" || !src["Layers"].is_object() {
-            return fail(
+        let invalid = || {
+            error(
                 "invalid_clipboard_screen",
                 "The clipboard does not contain the named source screen.",
-            );
+            )
+        };
+        if src["ObjectType"] != "HmiScreen" || !src["Layers"].is_object() {
+            return Err(invalid());
         }
-        let candidates = objects::index(src)?;
-        objects::validate_item_keys(
-            text(&clip["source"]),
-            &doc,
-            text(&clip["screen"]),
-            &candidates,
-        )?;
+        let skipped =
+            objects::structural_layers(text(&clip["source"]), &doc, text(&clip["screen"]))?
+                .ok_or_else(invalid)?;
+        let candidates = objects::index(src, &skipped)?;
         let mut occupied = items.iter().map(|i| normalized(&i.name)).collect();
         let mut seen = BTreeSet::new();
         let mut refs = References {

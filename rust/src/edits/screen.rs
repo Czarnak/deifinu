@@ -98,6 +98,7 @@ struct Edit<'a> {
     stem: &'a str,
     output: Value,
     localized: localized::Libraries,
+    non_string_layers: BTreeSet<String>,
 }
 
 impl Edit<'_> {
@@ -336,6 +337,7 @@ pub(super) fn edit(input: &Value) -> Result<Value> {
         stem: input["sourceStem"].as_str().unwrap_or(screen_name),
         output: original_files(input),
         localized: localized::Libraries::default(),
+        non_string_layers: BTreeSet::new(),
     };
     // Scalar, binding, script and localization changes cannot move objects
     // between containers. Reuse their paths until the item tree changes.
@@ -360,20 +362,33 @@ pub(super) fn edit(input: &Value) -> Result<Value> {
                 Some(op),
             );
         }
+        if structural && !keys_checked {
+            edit.non_string_layers = match objects::structural_layers(source, &before, screen_name)
+            {
+                Ok(Some(layers)) => layers,
+                Ok(None) => {
+                    return reject(
+                        error(
+                            "screen_not_found",
+                            "No screen with this name exists in the source file.",
+                        ),
+                        Some(op),
+                    );
+                }
+                Err(e) => return reject(e, Some(op)),
+            };
+            if !edit.non_string_layers.is_empty() {
+                index = None;
+            }
+            keys_checked = true;
+        }
         if index.is_none() {
-            index = match objects::index(screen) {
+            index = match objects::index(screen, &edit.non_string_layers) {
                 Ok(items) => Some(items),
                 Err(e) => return reject(e, Some(op)),
             };
         }
-        let items = index.as_deref().unwrap();
-        if structural && !keys_checked {
-            if let Err(e) = objects::validate_item_keys(source, &before, screen_name, items) {
-                return reject(e, Some(op));
-            }
-            keys_checked = true;
-        }
-        if let Err(e) = edit.apply(screen, op, items) {
+        if let Err(e) = edit.apply(screen, op, index.as_deref().unwrap()) {
             return reject(e, Some(op));
         }
         if matches!(

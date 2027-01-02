@@ -131,6 +131,38 @@ fn incomplete_outliers_cannot_hide_behind_another_successful_move() {
 }
 
 #[test]
+fn structural_moves_require_string_screen_and_layer_keys() -> Result<()> {
+    let source = plate(700, 5, 294, 476);
+    for key in ["123", "true"] {
+        let screen = source.replace("Bench:", &format!("{key}:"));
+        assert_eq!(
+            intake(&screen, key, PATH).unwrap_err().to_string(),
+            format!("{PATH} ({key}) — Plate — No screen with this name exists in the source file.")
+        );
+        let layer = source.replace("Layer_0:", &format!("{key}:"));
+        assert_eq!(
+            plan(&layer).unwrap_err().to_string(),
+            format!("{PATH} (Bench) — Plate — No item named Plate exists in this location.")
+        );
+        let quoted = source
+            .replace("Bench:", &format!("'{key}':"))
+            .replace("Layer_0:", &format!("\"{key}\":"));
+        let (edited, rows) = intake(&quoted, key, PATH)?;
+        assert_eq!(edited, quoted.replace("Left: 700", "Left: 306"));
+        assert_eq!(rows[0]["layer"], key);
+        assert_eq!(rows[0]["screen"], key);
+    }
+
+    // The structural editor skips typed sibling layers, including their items.
+    let sibling = source.replace(
+        "      Layer_0:",
+        "      123: { ObjectType: HmiLayerPart, Items: { true: { ObjectType: HmiRectangle } } }\n      Layer_0:",
+    );
+    assert_eq!(plan(&sibling)?.0, sibling.replace("Left: 700", "Left: 306"));
+    Ok(())
+}
+
+#[test]
 fn structural_moves_require_string_item_keys_even_when_the_projection_keeps_the_spelling()
 -> Result<()> {
     let source = plate(700, 5, 294, 476);

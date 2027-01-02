@@ -45,7 +45,7 @@ impl Item {
     }
 }
 
-pub(super) fn index(screen: &Value) -> Result<Vec<Item>> {
+pub(super) fn index(screen: &Value, non_string_layers: &BTreeSet<String>) -> Result<Vec<Item>> {
     fn gather(
         out: &mut Vec<Item>,
         layer: &str,
@@ -77,84 +77,109 @@ pub(super) fn index(screen: &Value) -> Result<Vec<Item>> {
     }
     let mut out = vec![];
     for (layer, object) in entries(&screen["Layers"]) {
-        gather(&mut out, layer, &mut vec![], object)?;
+        if !non_string_layers.contains(layer) {
+            gather(&mut out, layer, &mut vec![], object)?;
+        }
     }
     Ok(out)
 }
 
-// The projection keeps every YAML key's spelling. Structural edits require
-// actual string keys, including for siblings and children outside the move.
-// Check the retained syntax only for names the YAML core schema could type.
-pub(super) fn validate_item_keys(
+// The projection preserves spelling. The structural editor looks up a string
+// screen name, skips non-string layers, and rejects non-string item names.
+// None means the selected screen is not addressable by a string key.
+pub(super) fn structural_layers(
     source: &str,
     document: &Value,
     screen: &str,
-    items: &[Item],
-) -> Result<()> {
-    if !items.iter().any(|item| {
-        let name = item.name.as_str();
+) -> Result<Option<BTreeSet<String>>> {
+    fn possibly_typed(name: &str) -> bool {
         name.is_empty()
             || name.starts_with(['+', '-', '.', '~'])
             || name.as_bytes()[0].is_ascii_digit()
             || ["true", "false", "null"]
                 .iter()
                 .any(|value| name.eq_ignore_ascii_case(value))
-    }) {
-        return Ok(());
+    }
+
+    fn check_items(parent: &Value) -> bool {
+        entries(&parent["Items"]).any(|(name, item)| {
+            possibly_typed(name) || (item["ObjectType"] == "HmiGroup" && check_items(item))
+        })
+    }
+
+    // Only consult the original tokens when the YAML core schema might
+    // assign a non-string type to one of the selected screen's keys.
+    let value = &document["Screens"][screen];
+    let mut skipped = BTreeSet::new();
+    if !possibly_typed(screen)
+        && !entries(&value["Layers"])
+            .any(|(name, layer)| possibly_typed(name) || check_items(layer))
+    {
+        return Ok(Some(skipped));
     }
 
     // Both readers preserve mapping order. Use the decoded names to locate
     // the selected screen, then the original tokens to distinguish quotes.
-    fn child<'a>(node: Node<'a>, parent: &Value, name: &str) -> Result<Node<'a>> {
+    fn pair<'a>(node: Node<'a>, parent: &Value, name: &str) -> Result<Node<'a>> {
         yaml::children(yaml::inner(node)?)
             .zip(entries(parent))
             .find(|(_, (key, _))| *key == name)
-            .and_then(|(pair, _)| pair.child_by_field_name("value"))
+            .map(|(pair, _)| pair)
             .context("Missing screen mapping.")
+    }
+
+    fn child(pair: Node<'_>) -> Result<Node<'_>> {
+        pair.child_by_field_name("value")
+            .context("Missing screen mapping.")
+    }
+
+    fn mapping<'a>(node: Node<'a>, parent: &Value, name: &str) -> Result<Node<'a>> {
+        let entry = pair(node, parent, name)?;
+        yaml::inner(child(entry)?)
+    }
+
+    fn string_key(pair: Node<'_>) -> Result<bool> {
+        let key = yaml::inner(pair.child_by_field_name("key").context("Missing name.")?)?;
+        Ok(key.kind() != "plain_scalar"
+            || key
+                .named_child(0)
+                .is_some_and(|node| node.kind() == "string_scalar"))
     }
 
     fn check(parent: Node<'_>, value: &Value) -> Result<()> {
         if !value["Items"].is_object() {
             return Ok(());
         }
-        let items = yaml::inner(child(parent, value, "Items")?)?;
+        let items = mapping(parent, value, "Items")?;
         for (pair, (_, item)) in yaml::children(items).zip(entries(&value["Items"])) {
-            let key = yaml::inner(
-                pair.child_by_field_name("key")
-                    .context("Missing item name.")?,
-            )?;
-            if key.kind() == "plain_scalar"
-                && key
-                    .named_child(0)
-                    .is_none_or(|node| node.kind() != "string_scalar")
-            {
+            if !string_key(pair)? {
                 return fail(
                     "invalid_item",
                     "A screen item is not a named object mapping.",
                 );
             }
             if item["ObjectType"] == "HmiGroup" {
-                check(
-                    pair.child_by_field_name("value")
-                        .context("Missing group.")?,
-                    item,
-                )?;
+                check(child(pair)?, item)?;
             }
         }
         Ok(())
     }
 
     let tree = crate::edits::syntax(source, tree_sitter_yaml::LANGUAGE.into())?;
-    let screens = child(tree.root_node(), document, "Screens")?;
-    let root = child(screens, &document["Screens"], screen)?;
-    let value = &document["Screens"][screen];
-    let layers = yaml::inner(child(root, value, "Layers")?)?;
-    for (pair, (_, layer)) in yaml::children(layers).zip(entries(&value["Layers"])) {
-        if let Some(node) = pair.child_by_field_name("value") {
+    let screens = mapping(tree.root_node(), document, "Screens")?;
+    let root = pair(screens, &document["Screens"], screen)?;
+    if !string_key(root)? {
+        return Ok(None);
+    }
+    let layers = mapping(child(root)?, value, "Layers")?;
+    for (pair, (name, layer)) in yaml::children(layers).zip(entries(&value["Layers"])) {
+        if !string_key(pair)? {
+            skipped.insert(name.clone());
+        } else if let Some(node) = pair.child_by_field_name("value") {
             check(node, layer)?;
         }
     }
-    Ok(())
+    Ok(Some(skipped))
 }
 
 fn supported(kind: &str) -> bool {
@@ -236,14 +261,18 @@ pub(super) fn reserve(occupied: &mut BTreeSet<String>, key: &str, code: &str) ->
     }
     Ok(())
 }
-pub(super) fn layer_mut<'a>(screen: &'a mut Value, key: &str) -> Result<&'a mut Value> {
-    if screen["Layers"][key]["ObjectType"] != "HmiLayerPart" {
-        return fail(
-            "layer_not_found",
-            format!("No layer named {key} exists in the screen."),
-        );
+impl Edit<'_> {
+    pub(super) fn layer_mut<'a>(&self, screen: &'a mut Value, key: &str) -> Result<&'a mut Value> {
+        if self.non_string_layers.contains(key)
+            || screen["Layers"][key]["ObjectType"] != "HmiLayerPart"
+        {
+            return fail(
+                "layer_not_found",
+                format!("No layer named {key} exists in the screen."),
+            );
+        }
+        Ok(&mut screen["Layers"][key])
     }
-    Ok(&mut screen["Layers"][key])
 }
 pub(super) fn append(layer: &mut Value, name: &str, item: Value) -> Result<()> {
     ensure_map(layer, "Items", "unsupported_yaml_layout")?.insert(name.to_owned(), item);
@@ -400,7 +429,7 @@ impl Edit<'_> {
                 layers.shift_insert(position, name, json!({"ObjectType":"HmiLayerPart"}));
             }
             "setLayerVisibility" => {
-                let layer = layer_mut(screen, text(&op["layer"]))?;
+                let layer = self.layer_mut(screen, text(&op["layer"]))?;
                 let before = &layer["Visible"];
                 let visible = before != false && !text(before).eq_ignore_ascii_case("false");
                 if op["visible"] != visible {
@@ -424,7 +453,7 @@ impl Edit<'_> {
                 if op["op"] == "groupItems" {
                     return self.group(screen, items, op);
                 }
-                let layer = layer_mut(screen, op["layer"].as_str().unwrap_or("Layer_0"))?;
+                let layer = self.layer_mut(screen, op["layer"].as_str().unwrap_or("Layer_0"))?;
                 append(layer, new_name, self.new_item(op)?)?;
             }
         }
@@ -698,7 +727,7 @@ impl Edit<'_> {
                 check_references(screen, &names, None, "")?;
                 self.script_references(screen, &names)?;
                 let value = target.take(screen);
-                let layer = layer_mut(screen, to)?;
+                let layer = self.layer_mut(screen, to)?;
                 if layer["Items"].get(key).is_some() {
                     return fail(
                         "duplicate_item",
