@@ -116,6 +116,14 @@ fn run(host: &Host<'_>) -> Result<u8> {
 fn integration(command: Integration, output_check: Result<()>, host: &Host<'_>) -> Result<u8> {
     if let Err(error) = output_check {
         let report = match command {
+            Integration::Probe { .. } => {
+                write!(
+                    std::io::stderr().lock(),
+                    "Error probing defaults: {error}{}",
+                    usage::EOL
+                )?;
+                return Ok(1);
+            }
             Integration::Bundle { options, .. } => {
                 write!(
                     std::io::stderr().lock(),
@@ -141,6 +149,8 @@ fn integration(command: Integration, output_check: Result<()>, host: &Host<'_>) 
         Integration::Ping
         | Integration::Portals
         | Integration::Devices { .. }
+        | Integration::Compile { allow: true, .. }
+        | Integration::Probe { allow: true, .. }
         | Integration::Bundle { .. } => {
             return worker::run(host.session, &command);
         }
@@ -195,7 +205,8 @@ fn integration(command: Integration, output_check: Result<()>, host: &Host<'_>) 
             write!(std::io::stdout().lock(), "{report}{}", usage::EOL)?;
             return Ok(u8::from(report["ok"] != true));
         }
-        _ => anyhow::bail!("This operation is unavailable in the offline CLI candidate."),
+        #[cfg(not(windows))]
+        _ => anyhow::bail!("This operation requires Windows."),
     };
     write!(std::io::stderr().lock(), "{message}{}", usage::EOL)?;
     Ok(2)

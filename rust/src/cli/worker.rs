@@ -1,6 +1,7 @@
 //! Windows worker host. Only the verified, adjacent worker loads Openness.
 //! One CLI command owns the worker until the command's output is complete.
 mod cache;
+mod changes;
 mod commands;
 mod files;
 mod live;
@@ -191,11 +192,9 @@ impl<'a> Client<'a> {
         };
         transport.request(operation, payload, timeout, started, progress)
     }
-}
 
-impl Drop for Client<'_> {
-    fn drop(&mut self) {
-        let Some(transport) = self.transport.as_mut() else {
+    fn finish(&mut self) {
+        let Some(mut transport) = self.transport.take() else {
             return;
         };
         let (exit, stderr) = transport.finish();
@@ -203,6 +202,12 @@ impl Drop for Client<'_> {
             self.log.record(WorkerEvent::StandardError);
         }
         self.log.record(WorkerEvent::Exited(exit));
+    }
+}
+
+impl Drop for Client<'_> {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -221,6 +226,12 @@ pub(super) fn run(session: &Session, command: &Integration) -> Result<u8> {
     } = command
     {
         return live::run(session, target, device, output, keep.as_deref(), options);
+    }
+    if matches!(
+        command,
+        Integration::Compile { .. } | Integration::Probe { .. }
+    ) {
+        return changes::run(session, command);
     }
     let result = commands::run(&mut Client::new(session), command);
     match result {

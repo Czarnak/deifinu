@@ -1,6 +1,8 @@
 //! Exercise the packaged CLI and its actual stdio protocol with a synthetic worker.
 #![cfg(windows)]
 
+#[path = "worker/changes.rs"]
+mod changes;
 #[path = "worker/harness.rs"]
 mod harness;
 #[path = "worker/live.rs"]

@@ -1,4 +1,4 @@
-//! Verify a single hmi.export reply against the host's leased folder.
+//! Check worker manifests against leased export or defaults probe folders.
 //! Only names enumerated beneath pinned directories are opened. The bytes
 //! returned here are the same bytes whose digests were checked.
 use crate::startup::workspaces::paths;
@@ -73,9 +73,58 @@ pub(super) fn read(
     check_cancelled()?;
     validate_path(device_path).context(UNSAFE)?;
     let prefix = ordinal_path_key(&format!("{device_path}/"));
+    let rows = manifest_rows(manifest)?;
+    let mut snapshot = Snapshot::open(folder)?;
+    let (problems, invalid_path) = check_rows(&mut snapshot, rows, &prefix)?;
+    if !problems.is_empty() {
+        bail!("{MISMATCH} {}", problems.join(" "));
+    }
+    if let Some(path) = invalid_path {
+        bail!("The worker's file '{path}' is outside the export device or listed twice.");
+    }
+    snapshot.verify_membership(folder)?;
+    Ok(snapshot.into_files())
+}
+
+pub(in crate::worker) struct ProbeOutput {
+    pub(in crate::worker) files: BTreeMap<String, Vec<u8>>,
+    pub(in crate::worker) warnings: Vec<String>,
+}
+
+// Probe diagnostics are warnings, and there is no device-prefix restriction.
+// As with VCI, publish only the bytes read from the pinned work folder.
+pub(in crate::worker) fn probe_output(folder: &Path, manifest: &Value) -> Result<ProbeOutput> {
+    let rows = manifest_rows(manifest)?;
+    let mut snapshot = Snapshot::open(folder)?;
+    ensure!(
+        snapshot
+            .files
+            .contains_key(&ordinal_path_key("defaults.json")),
+        "The worker did not produce defaults.json."
+    );
+    let (warnings, _) = check_rows(&mut snapshot, rows, "")?;
+    // Unlisted files and rows with stale sizes were not read by check_rows.
+    for file in snapshot.files.values_mut() {
+        file.digest()?;
+    }
+    snapshot.verify_membership(folder)?;
+    Ok(ProbeOutput {
+        files: snapshot.into_files(),
+        warnings,
+    })
+}
+
+fn manifest_rows(manifest: &Value) -> Result<&[Value]> {
     let rows = manifest["files"].as_array().context(INVALID)?;
     ensure!(rows.len() <= MAX_FILES, TOO_MANY);
-    let mut snapshot = Snapshot::open(folder)?;
+    Ok(rows)
+}
+
+fn check_rows<'a>(
+    snapshot: &mut Snapshot,
+    rows: &'a [Value],
+    prefix: &str,
+) -> Result<(Vec<String>, Option<&'a str>)> {
     let mut listed = HashSet::new();
     let mut problems = Vec::new();
     let mut invalid_path = None;
@@ -94,7 +143,7 @@ pub(super) fn read(
         let source = snapshot.files.get_mut(&key);
         // Defer StageBatch's device and uniqueness error until all managed
         // manifest diagnostics have been collected. Never accept aliases.
-        let owned = key.starts_with(&prefix) && source.as_ref().is_none_or(|s| s.name == name);
+        let owned = key.starts_with(prefix) && source.as_ref().is_none_or(|s| s.name == name);
         if !listed.insert(key) || !owned || alias {
             invalid_path.get_or_insert(path);
         }
@@ -125,18 +174,7 @@ pub(super) fn read(
     if snapshot.directories.is_empty() {
         problems.push("The work folder is missing.".to_owned());
     }
-    if !problems.is_empty() {
-        bail!("{MISMATCH} {}", problems.join(" "));
-    }
-    if let Some(path) = invalid_path {
-        bail!("The worker's file '{path}' is outside the export device or listed twice.");
-    }
-    snapshot.verify_membership(folder)?;
-    Ok(snapshot
-        .files
-        .into_values()
-        .map(|file| (file.name, file.data))
-        .collect())
+    Ok((problems, invalid_path))
 }
 
 struct Source {
@@ -189,6 +227,13 @@ fn relative_name(root: &Path, path: &Path) -> Result<String> {
 }
 
 impl Snapshot {
+    fn into_files(self) -> BTreeMap<String, Vec<u8>> {
+        self.files
+            .into_values()
+            .map(|file| (file.name, file.data))
+            .collect()
+    }
+
     fn open(root: &Path) -> Result<Self> {
         let pins = match paths::pin_directory(root, false) {
             Ok(pins) => pins,

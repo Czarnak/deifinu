@@ -1,8 +1,8 @@
 //! Live VCI export. The worker can write only into fresh request folders.
 //! Publication uses the bytes verified against its manifest, never a later scan.
 mod batch;
-mod manifest;
-mod publish;
+pub(super) mod manifest;
+pub(super) mod publish;
 
 use super::{Client, Failure, Session, commands};
 use crate::{

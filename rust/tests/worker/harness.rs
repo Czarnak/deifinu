@@ -1,8 +1,9 @@
 use crate::support;
 use deifinu::hash::sha256_hex;
 use serde_json::{Value, json};
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 use std::time::Duration;
 use std::{env, fs, thread};
@@ -77,17 +78,37 @@ impl Lab {
 
     // Decode requests here so a script can populate an export's assigned workFolder
     // before replying. The worker fixture only forwards raw lines, including invalid JSON.
-    pub fn run(&self, args: &[&str], mut respond: impl FnMut(&Value) -> String) -> Run {
+    pub fn run(&self, args: &[&str], respond: impl FnMut(&Value) -> String) -> Run {
+        self.run_with_input(args, b"", respond)
+    }
+
+    pub fn run_with_input(
+        &self,
+        args: &[&str],
+        stdin: &[u8],
+        mut respond: impl FnMut(&Value) -> String,
+    ) -> Run {
         let exchange = tempfile::tempdir_in(self.root()).unwrap();
         let dir = exchange.path();
         let mut command = Command::new(self.root().join("deifinu-cli.exe"));
         command
             .args(args)
             .current_dir(dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .env("DEIFINU_TEST_WORKER_EXCHANGE", dir);
         let mut requests = Vec::new();
         let output = thread::scope(|scope| {
-            let process = scope.spawn(|| command.output().unwrap());
+            let process = scope.spawn(|| {
+                let mut child = command.spawn().unwrap();
+                // Close the pipe after the scripted lines, including a deliberate EOF.
+                if let Err(error) = child.stdin.take().unwrap().write_all(stdin) {
+                    // A preflight refusal can exit without reading the answer.
+                    assert_eq!(error.kind(), ErrorKind::BrokenPipe);
+                }
+                child.wait_with_output().unwrap()
+            });
             while !process.is_finished() {
                 let i = requests.len();
                 let input = dir.join(format!("request-{i}"));

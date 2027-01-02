@@ -12,14 +12,14 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use uuid::Uuid;
 
-pub(super) struct Destination {
+pub(in crate::worker) struct Destination {
     path: PathBuf,
     original: Option<File>,
     _parents: Vec<File>,
 }
 
 impl Destination {
-    pub(super) fn pin(
+    pub(in crate::worker) fn pin(
         path: &Path,
         project: &Path,
         data_root: &Path,
@@ -83,7 +83,7 @@ impl Destination {
         })
     }
 
-    pub(super) fn publish(self, files: &BTreeMap<String, Vec<u8>>) -> Result<PathBuf> {
+    pub(in crate::worker) fn publish(self, files: &BTreeMap<String, Vec<u8>>) -> Result<PathBuf> {
         self.publish_with(files, crate::worker::cancelled)
     }
 

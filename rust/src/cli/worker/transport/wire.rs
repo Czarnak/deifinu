@@ -88,6 +88,12 @@ pub(super) fn read(input: &mut impl BufRead, limit: usize) -> Result<Message, Fa
         })?
         .to_owned();
     let body = if is_progress {
+        if ["ok", "result", "error"]
+            .iter()
+            .any(|key| !value[*key].is_null())
+        {
+            return Err(invalid("Progress and final responses must be separate."));
+        }
         Body::Progress(progress(&value["progress"])?)
     } else {
         Body::Final(answer(&mut value)?)
@@ -183,6 +189,12 @@ fn progress(data: &Value) -> Result<Value, Fault> {
 
 fn answer(value: &mut Value) -> Result<Reply, Fault> {
     match value["ok"].as_bool() {
+        Some(true) if !value["error"].is_null() => Err(invalid(
+            "A successful response cannot also report an error.",
+        )),
+        Some(false) if !value["result"].is_null() => {
+            Err(invalid("A failed response cannot also report a result."))
+        }
         Some(true) => {
             let result = value
                 .get_mut("result")

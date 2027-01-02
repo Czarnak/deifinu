@@ -40,6 +40,11 @@ fn request_and_response_limits_include_exact_framing_and_validate_envelopes() {
     assert!(wire::read(&mut Cursor::new(&full), valid.len()).is_ok());
     assert!(wire::read(&mut Cursor::new(&full), valid.len() - 1).is_err());
     assert!(wire::read(&mut Cursor::new(valid), LIMIT).is_err());
+    assert!(frame(json!({"id":"1","ok":true,"result":{},"error":null})).is_ok());
+    assert!(
+        frame(json!({"id":"1","ok":false,"result":null,"error":{"code":"bad","message":"error"}}))
+            .is_ok()
+    );
     assert!(matches!(
         wire::read(&mut Cursor::new([]), LIMIT),
         Err(Fault::Crash(_))
@@ -51,6 +56,9 @@ fn request_and_response_limits_include_exact_framing_and_validate_envelopes() {
         json!({"id":"1","ok":true,"result":null}),
         json!({"id":"1","ok":"false"}),
         json!({"id":"1","ok":false,"error":{"code":"bad"}}),
+        json!({"id":"1","ok":true,"result":{"saved":true},"error":{"code":"session_lost","message":"lost"}}),
+        json!({"id":"1","ok":false,"result":{},"error":{"code":"session_lost","message":"lost"}}),
+        json!({"id":"1","progress":{"done":1},"ok":true,"result":{"saved":true}}),
         json!({"id":"1","progress":"late"}),
         json!({"id":"1","progress":{"done":"1"}}),
         json!({"id":"1","progress":{"total":2147483648_u64}}),

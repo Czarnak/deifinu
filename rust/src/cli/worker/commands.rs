@@ -181,9 +181,36 @@ pub(super) fn attach(
     target: &Target,
     project: &Path,
 ) -> Result<Value, Failure> {
-    let request = json!({"processId": target.pid, "projectPath": project});
-    let result = client.send("session.attach", request)?;
+    let result = request_attachment(client, target, project)?;
     session(target.pid, project, result)
+}
+
+pub(super) fn attach_for_change(
+    client: &mut Client,
+    target: &Target,
+    project: &Path,
+) -> Result<Value, Failure> {
+    let result = request_attachment(client, target, project)?;
+    // Validate before applying the defaults used in read-only session reports.
+    if !result["projectPath"]
+        .as_str()
+        .is_some_and(|s| Path::new(s).is_absolute())
+        || !result["isModified"].is_boolean()
+    {
+        return Err(Failure::protocol(
+            "The attachment must identify an absolute project path and its modification state.",
+        ));
+    }
+    session(target.pid, project, result)
+}
+
+fn request_attachment(
+    client: &mut Client,
+    target: &Target,
+    project: &Path,
+) -> Result<Value, Failure> {
+    let request = json!({"processId": target.pid, "projectPath": project});
+    client.send("session.attach", request)
 }
 
 fn session(pid: u32, project: &Path, result: Value) -> Result<Value, Failure> {
