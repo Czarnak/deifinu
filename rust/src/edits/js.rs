@@ -204,6 +204,20 @@ fn control(node: Node<'_>, source: &str) -> bool {
     false
 }
 
+fn owner(node: Node<'_>) -> Option<Node<'_>> {
+    parents(node).find(|n| {
+        function(n.kind())
+            || matches!(
+                n.kind(),
+                "program" | "class_static_block" | "formal_parameters"
+            )
+    })
+}
+
+fn can_await(node: Node<'_>) -> bool {
+    owner(node).is_some_and(|scope| scope.kind() == "program" || token(scope, "async"))
+}
+
 fn context(node: Node<'_>, source: &str) -> Result<()> {
     let target = match node.kind() {
         "assignment_expression" | "augmented_assignment_expression" => {
@@ -229,23 +243,35 @@ fn context(node: Node<'_>, source: &str) -> Result<()> {
             node.parent().is_some_and(|p| p.kind() == "program"),
             "Imports and exports must be at the top level"
         ),
-        "return_statement" | "await_expression" | "yield_expression" => {
-            let owner = parents(node).find(|n| {
-                function(n.kind())
-                    || matches!(
-                        n.kind(),
-                        "program" | "class_static_block" | "formal_parameters"
-                    )
-            });
-            let Some(owner) = owner else {
-                bail!("Invalid function context")
-            };
-            let allowed = match node.kind() {
-                "return_statement" => function(owner.kind()),
-                "await_expression" => owner.kind() == "program" || token(owner, "async"),
-                _ => token(owner, "*"),
-            };
-            ensure!(allowed, "Invalid function context");
+        "return_statement" => ensure!(
+            owner(node).is_some_and(|scope| function(scope.kind())),
+            "Invalid function context"
+        ),
+        "yield_expression" => ensure!(
+            owner(node).is_some_and(|scope| token(scope, "*")),
+            "Invalid function context"
+        ),
+        "await_expression" => ensure!(can_await(node), "Invalid function context"),
+        "for_in_statement" if token(node, "await") => {
+            ensure!(can_await(node) && token(node, "of"), "Unexpected token");
+        }
+        "binary_expression" if token(node, "??") => {
+            // Parentheses introduce their own node. Only a directly adjacent
+            // logical expression violates the coalescing grammar.
+            for adjacent in [
+                node.parent(),
+                node.child_by_field_name("left"),
+                node.child_by_field_name("right"),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(|n| n.kind() == "binary_expression")
+            {
+                ensure!(
+                    !token(adjacent, "||") && !token(adjacent, "&&"),
+                    "Logical expressions and coalesce expressions cannot be mixed. Wrap either by parentheses"
+                );
+            }
         }
         "break_statement" | "continue_statement" => {
             ensure!(control(node, source), "Invalid control flow statement")
@@ -527,6 +553,53 @@ fn validate_module(root: Node<'_>, source: &str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coalescing_and_logical_operators_require_an_explicit_group() {
+        for expression in ["a ?? b || c", "a || b ?? c", "a ?? b && c", "a && b ?? c"] {
+            let source = format!("export function read(a,b,c){{ return {expression}; }}");
+            let error = parse(&source).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "Logical expressions and coalesce expressions cannot be mixed. Wrap either by parentheses",
+                "{source}"
+            );
+        }
+        for expression in [
+            "(a ?? b) || c",
+            "a || (b ?? c)",
+            "a ?? (b && c)",
+            "(a && b) ?? c",
+            "a ?? b ?? c",
+            "a && b || c",
+            "a ?? b | c",
+            "a ? b ?? c : b || c",
+        ] {
+            let source = format!("export function read(a,b,c){{ return {expression}; }}");
+            assert!(valid(&source), "Rejected {source}");
+        }
+    }
+
+    #[test]
+    fn for_await_requires_an_async_owner_or_module_and_an_of_loop() {
+        for source in [
+            "export function read(rows){ for await (const row of rows) {} }",
+            "async function outer(){ function inner(){ for await (item of items) {} } }",
+            "async function read(rows){ for await (const row in rows) {} }",
+            "class Reader { static { for await (const row of rows) {} } }",
+        ] {
+            assert!(!valid(source), "Accepted {source}");
+        }
+        for source in [
+            "export async function read(rows){ for await (const row of rows) {} }",
+            "const read = async rows => { for await (let row of rows) {} };",
+            "for await (const row of rows) {}",
+            "function read(rows){ for (const row of rows) {} }",
+        ] {
+            assert!(valid(source), "Rejected {source}");
+        }
+    }
+
     #[test]
     fn var_declarations_conflict_with_every_enclosing_lexical_scope_in_either_order() {
         for body in [
